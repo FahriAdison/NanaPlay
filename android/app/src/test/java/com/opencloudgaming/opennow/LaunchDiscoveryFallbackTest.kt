@@ -2,7 +2,7 @@ package com.opencloudgaming.opennow
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,7 +33,7 @@ class LaunchDiscoveryFallbackTest {
      */
     private fun realTimeoutError(): Throwable =
         try {
-            runBlocking { withTimeout(1) { delay(50) } }
+            runTest { withTimeout(1) { delay(50) } }
             error("withTimeout did not expire")
         } catch (error: Throwable) {
             error

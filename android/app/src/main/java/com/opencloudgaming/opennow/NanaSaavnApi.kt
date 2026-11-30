@@ -2,6 +2,7 @@ package com.opencloudgaming.opennow
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -38,6 +39,7 @@ data class NanaOnlineTrack(
     val source: NanaOnlineMusicSource = NanaOnlineMusicSource.JIOSAAVN,
     val streamPageUrl: String? = null,
     val durationSeconds: Long = 0L,
+    val stableKey: String = nextMusicTrackStableKey(),
 )
 
 internal fun formatOnlineMusicDuration(totalSeconds: Long): String {
@@ -86,12 +88,13 @@ object NanaSaavnApi {
     @Volatile
     private var preferredBase: String = BASE_URLS[0]
 
+    private const val PER_HOST_TIMEOUT_MS = 20_000L
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
-        // 1.0.59: bound the total call — resolveAudioUrl runs while the UI
-        // shows "buffering", and an unbounded hang used to leave it stuck.
-        .callTimeout(35, TimeUnit.SECONDS)
+        // Bound each host attempt to 20s (~60s max across 3 fallback hosts).
+        .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -214,12 +217,14 @@ object NanaSaavnApi {
      * 1.0.59 — try each base URL in order (preferred last-working one first).
      * Throws the last failure when every host is unreachable.
      */
-    private fun get(path: String): String {
+    private suspend fun get(path: String): String {
         val ordered = listOf(preferredBase) + BASE_URLS.filter { it != preferredBase }
         var lastError: NanaSaavnException? = null
         for (base in ordered) {
             try {
-                val body = getOnce("$base$path")
+                val body = withTimeoutOrNull(PER_HOST_TIMEOUT_MS) {
+                    getOnce("$base$path")
+                } ?: throw NanaSaavnException("JioSaavn request timed out")
                 preferredBase = base
                 return body
             } catch (e: NanaSaavnException) {

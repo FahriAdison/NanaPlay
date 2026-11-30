@@ -1,7 +1,7 @@
 package com.opencloudgaming.opennow
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -119,7 +119,7 @@ class NanaYtMusicProviderTest {
     }
 
     @Test
-    fun searchWithFallback_usesYoutubeMusicFirstWithoutCallingJioSaavn(): Unit = runBlocking {
+    fun searchWithFallback_usesYoutubeMusicFirstWithoutCallingJioSaavn(): Unit = runTest {
         val ytTrack = NanaOnlineTrack(
             saavnId = "ytm:abc12345678",
             title = "Night Drive",
@@ -146,7 +146,7 @@ class NanaYtMusicProviderTest {
     }
 
     @Test
-    fun searchWithFallback_fallsBackToJioSaavnOnYoutubeErrorOrEmpty(): Unit = runBlocking {
+    fun searchWithFallback_fallsBackToJioSaavnOnYoutubeErrorOrEmpty(): Unit = runTest {
         val saavnTrack = NanaOnlineTrack(
             saavnId = "saavn123",
             title = "Night Drive",
@@ -176,7 +176,7 @@ class NanaYtMusicProviderTest {
     }
 
     @Test(expected = CancellationException::class)
-    fun searchWithFallback_rethrowsCancellationException(): Unit = runBlocking {
+    fun searchWithFallback_rethrowsCancellationException(): Unit = runTest {
         NanaMusicOnlineSearch.searchWithFallback(
             query = "Night Drive",
             ytSearch = { _, _, _ -> throw CancellationException("cancelled") },
@@ -185,7 +185,7 @@ class NanaYtMusicProviderTest {
     }
 
     @Test
-    fun searchWithFallback_forwardsSelectedFilter(): Unit = runBlocking {
+    fun searchWithFallback_forwardsSelectedFilter(): Unit = runTest {
         var capturedFilter: NanaMusicSearchFilter? = null
         NanaMusicOnlineSearch.searchWithFallback(
             query = "lofi study mix",

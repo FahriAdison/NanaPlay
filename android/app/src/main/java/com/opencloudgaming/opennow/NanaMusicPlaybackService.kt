@@ -125,12 +125,15 @@ class NanaMusicPlaybackService : MediaSessionService() {
             combine(
                 NanaMusicPlayer.shuffleEnabled,
                 NanaMusicPlayer.repeatMode,
-            ) { shuffle, repeat ->
+                NanaMusicPlayer.tracks,
+                NanaMusicPlayer.currentIndex,
+            ) { shuffle, repeat, _, _ ->
                 shuffle to repeat
             }.collect { (shuffle, repeat) ->
                 session?.setMediaButtonPreferences(
                     buildMediaButtonPreferences(shuffle, repeat),
                 )
+                forwardingPlayer.notifyAvailableCommandsChanged()
             }
         }
     }
@@ -247,27 +250,63 @@ class NanaMusicPlaybackService : MediaSessionService() {
         private val context: Context,
     ) : ForwardingPlayer(player) {
 
+        private val commandListeners = java.util.concurrent.CopyOnWriteArrayList<Player.Listener>()
+        private var lastNotifiedCommands: Player.Commands? = null
+
+        override fun addListener(listener: Player.Listener) {
+            super.addListener(listener)
+            commandListeners.addIfAbsent(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            super.removeListener(listener)
+            commandListeners.remove(listener)
+        }
+
+        fun notifyAvailableCommandsChanged() {
+            val commands = availableCommands
+            if (commands == lastNotifiedCommands) return
+            lastNotifiedCommands = commands
+            commandListeners.forEach { it.onAvailableCommandsChanged(commands) }
+        }
+
         override fun getAvailableCommands(): Player.Commands {
             val base = super.getAvailableCommands()
-            return base.buildUpon()
+            val builder = base.buildUpon()
                 .add(Player.COMMAND_PLAY_PAUSE)
                 .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                .add(Player.COMMAND_SEEK_TO_NEXT)
-                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .add(Player.COMMAND_SET_SHUFFLE_MODE)
                 .add(Player.COMMAND_SET_REPEAT_MODE)
-                .build()
+            if (NanaMusicPlayer.canGoNext()) {
+                builder.add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            } else {
+                builder.remove(Player.COMMAND_SEEK_TO_NEXT)
+                    .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+            if (NanaMusicPlayer.canGoPrevious()) {
+                builder.add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            } else {
+                builder.remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            }
+            return builder.build()
         }
 
         override fun isCommandAvailable(command: Int): Boolean {
+            if (command == Player.COMMAND_SEEK_TO_NEXT ||
+                command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+            ) {
+                return NanaMusicPlayer.canGoNext()
+            }
+            if (command == Player.COMMAND_SEEK_TO_PREVIOUS ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+            ) {
+                return NanaMusicPlayer.canGoPrevious()
+            }
             if (command == Player.COMMAND_PLAY_PAUSE ||
                 command == Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM ||
-                command == Player.COMMAND_SEEK_TO_NEXT ||
-                command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                command == Player.COMMAND_SEEK_TO_PREVIOUS ||
-                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
                 command == Player.COMMAND_SET_SHUFFLE_MODE ||
                 command == Player.COMMAND_SET_REPEAT_MODE
             ) {

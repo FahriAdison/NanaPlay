@@ -1,7 +1,7 @@
 package com.opencloudgaming.opennow
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -73,7 +73,7 @@ class AndroidAuthRefreshTest {
     }
 
     @Test
-    fun launchUsesTokensReloadedFromBackgroundRefresh() = runBlocking {
+    fun launchUsesTokensReloadedFromBackgroundRefresh() = runTest {
         val staleUiSession = session("expired-ui-token")
         val persistedSession = session("current-worker-token").let {
             it.copy(tokens = it.tokens.copy(expiresAt = Long.MAX_VALUE))
@@ -89,7 +89,7 @@ class AndroidAuthRefreshTest {
     }
 
     @Test
-    fun launchRefreshesOnlyInsideExistingExpiryWindow() = runBlocking {
+    fun launchRefreshesOnlyInsideExistingExpiryWindow() = runTest {
         val now = 1_000_000L
         val expected = session("saved-token")
         var refreshCalls = 0
@@ -112,7 +112,7 @@ class AndroidAuthRefreshTest {
     }
 
     @Test
-    fun launchDoesNotFallBackToStaleTokensWhenRefreshFails() = runBlocking {
+    fun launchDoesNotFallBackToStaleTokensWhenRefreshFails() = runTest {
         val failure = IllegalStateException("Token refresh failed")
 
         val thrown = runCatching {
@@ -123,7 +123,7 @@ class AndroidAuthRefreshTest {
     }
 
     @Test
-    fun launchRejectsSignOutAndAccountOrProviderSwitchDuringRefresh() = runBlocking {
+    fun launchRejectsSignOutAndAccountOrProviderSwitchDuringRefresh() = runTest {
         val expected = session("stale-token")
         val switchedUser = expected.copy(user = expected.user.copy(userId = "other-user"))
         val switchedProvider = expected.copy(provider = expected.provider.copy(idpId = "other-provider"))
@@ -142,7 +142,7 @@ class AndroidAuthRefreshTest {
     }
 
     @Test
-    fun launchRefreshPropagatesCancellation() = runBlocking {
+    fun launchRefreshPropagatesCancellation() = runTest {
         val cancellation = CancellationException("cancelled")
 
         val thrown = runCatching {

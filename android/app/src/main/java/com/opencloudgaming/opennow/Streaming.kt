@@ -7608,52 +7608,67 @@ object SdpTools {
         }
         val lineEnding = if (sdp.contains("\r\n")) "\r\n" else "\n"
         val lines = sdp.split(Regex("\\r?\\n"))
-        var inVideo = false
-        val codecByPt = mutableMapOf<String, String>()
-        val rtxApt = mutableMapOf<String, String>()
-        val fmtpByPt = mutableMapOf<String, String>()
-        lines.forEach { line ->
-            if (line.startsWith("m=video")) inVideo = true else if (line.startsWith("m=") && inVideo) inVideo = false
-            if (inVideo && line.startsWith("a=rtpmap:")) {
-                val rest = line.substringAfter(":")
-                val pt = rest.substringBefore(" ")
-                val name = rest.substringAfter(" ").substringBefore("/").uppercase(Locale.US).let { if (it == "HEVC") "H265" else it }
-                codecByPt[pt] = name
-            }
-            if (inVideo && line.startsWith("a=fmtp:")) {
-                val rest = line.substringAfter(":")
-                val pt = rest.substringBefore(" ")
-                val params = rest.substringAfter(" ", "")
-                fmtpByPt[pt] = params
-                Regex("(?:^|;)\\s*apt=(\\d+)").find(params)?.groupValues?.getOrNull(1)?.let { rtxApt[pt] = it }
-            }
-        }
-        val preferred = codecByPt.filterValues { it == target }.keys.toMutableList()
-        if (preferred.isEmpty()) return sdp
-        if (codec == VideoCodec.H265) {
-            preferred.sortBy { pt -> h265ProfilePriority(fmtpByPt[pt], preferTenBit) }
-        }
-        val allowed = preferred.toMutableSet()
-        rtxApt.forEach { (rtx, apt) ->
-            if (apt in preferred && codecByPt[rtx] == "RTX") allowed += rtx
-        }
         val output = mutableListOf<String>()
-        inVideo = false
-        lines.forEach { line ->
-            if (line.startsWith("m=video")) {
-                inVideo = true
-                val parts = line.split(Regex("\\s+"))
-                val ordered = preferred + parts.drop(3).filter { it in allowed && it !in preferred }
-                output += if (ordered.isNotEmpty()) (parts.take(3) + ordered).joinToString(" ") else line
-                return@forEach
+        val section = mutableListOf<String>()
+
+        fun flushSection() {
+            if (section.isEmpty()) return
+            if (!section.first().startsWith("m=video")) {
+                output += section
+                section.clear()
+                return
             }
-            if (line.startsWith("m=") && inVideo) inVideo = false
-            if (inVideo && (line.startsWith("a=rtpmap:") || line.startsWith("a=fmtp:") || line.startsWith("a=rtcp-fb:"))) {
-                val pt = line.substringAfter(":").substringBefore(" ")
-                if (pt !in allowed) return@forEach
+            val codecByPt = mutableMapOf<String, String>()
+            val rtxApt = mutableMapOf<String, String>()
+            val fmtpByPt = mutableMapOf<String, String>()
+            section.forEach { line ->
+                if (line.startsWith("a=rtpmap:")) {
+                    val rest = line.substringAfter(":")
+                    val pt = rest.substringBefore(" ")
+                    val name = rest.substringAfter(" ").substringBefore("/").uppercase(Locale.US).let { if (it == "HEVC") "H265" else it }
+                    codecByPt[pt] = name
+                } else if (line.startsWith("a=fmtp:")) {
+                    val rest = line.substringAfter(":")
+                    val pt = rest.substringBefore(" ")
+                    val params = rest.substringAfter(" ", "")
+                    fmtpByPt[pt] = params
+                    Regex("(?:^|;)\\s*apt=(\\d+)").find(params)?.groupValues?.getOrNull(1)?.let { rtxApt[pt] = it }
+                }
             }
-            output += line
+            val preferred = codecByPt.filterValues { it == target }.keys.toMutableList()
+            if (preferred.isEmpty()) {
+                output += section
+                section.clear()
+                return
+            }
+            if (codec == VideoCodec.H265) {
+                preferred.sortBy { pt -> h265ProfilePriority(fmtpByPt[pt], preferTenBit) }
+            }
+            val allowed = preferred.toMutableSet()
+            rtxApt.forEach { (rtx, apt) ->
+                if (apt in preferred && codecByPt[rtx] == "RTX") allowed += rtx
+            }
+            section.forEachIndexed { idx, line ->
+                if (idx == 0) {
+                    val parts = line.split(Regex("\\s+"))
+                    val ordered = preferred + parts.drop(3).filter { it in allowed && it !in preferred }
+                    output += if (ordered.isNotEmpty()) (parts.take(3) + ordered).joinToString(" ") else line
+                    return@forEachIndexed
+                }
+                if (line.startsWith("a=rtpmap:") || line.startsWith("a=fmtp:") || line.startsWith("a=rtcp-fb:")) {
+                    val pt = line.substringAfter(":").substringBefore(" ")
+                    if (pt !in allowed) return@forEachIndexed
+                }
+                output += line
+            }
+            section.clear()
         }
+
+        lines.forEach { line ->
+            if (line.startsWith("m=")) flushSection()
+            section += line
+        }
+        flushSection()
         return output.joinToString(lineEnding)
     }
 

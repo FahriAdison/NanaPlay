@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
     // 1.0.52: track orientation manually — resources.configuration.orientation can be
     // stale during rotation, causing immersive mode to flicker.
     private var lastKnownOrientation = Configuration.ORIENTATION_PORTRAIT
+    private var immersiveReapplyRunnable: Runnable? = null
     private var defaultRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
     private var phoneStreamOrientationLocked = false
     private var streamPictureInPictureReady = false
@@ -114,6 +115,11 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         // 1.0.52: track orientation definitively from newConfig
         lastKnownOrientation = newConfig.orientation
+        // Cancel any pending re-apply from a previous rotation — posting a new
+        // one without cancelling leaks the old callback and can re-hide bars
+        // after the user has moved on.
+        immersiveReapplyRunnable?.also { window.decorView.removeCallbacks(it) }
+        immersiveReapplyRunnable = null
         // Rotation doesn't re-emit view-model state, so re-evaluate console immersive here.
         // 1.0.50: use newConfig.orientation directly — resources.configuration can be stale
         // at this point, causing immersive mode to not apply on rotation.
@@ -135,7 +141,7 @@ class MainActivity : ComponentActivity() {
                 // 1.0.51: delayed re-apply to handle race with state emissions
                 // that might show the bars after rotation completes.
                 if (shouldHide) {
-                    window.decorView.postDelayed({
+                    val runnable = Runnable {
                         latestUiState?.let { s ->
                             val stillShouldHide = when (s.page) {
                                 AppPage.Home, AppPage.Library, AppPage.Music ->
@@ -150,7 +156,10 @@ class MainActivity : ComponentActivity() {
                                 applyConsoleImmersiveUi(true, force = true)
                             }
                         }
-                    }, 500)
+                        immersiveReapplyRunnable = null
+                    }
+                    immersiveReapplyRunnable = runnable
+                    window.decorView.postDelayed(runnable, 500)
                 }
             }
         }
@@ -314,6 +323,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        immersiveReapplyRunnable?.also { window.decorView.removeCallbacks(it) }
+        immersiveReapplyRunnable = null
         if (isFinishing) {
             queueStatusNotifier.cancel()
             // Keep the foreground service alive long enough for onTaskRemoved()

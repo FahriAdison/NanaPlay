@@ -75,6 +75,10 @@ enum class NanaRepeatMode {
     ONE,
 }
 
+private val nextTrackKeyCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+internal fun nextMusicTrackStableKey(): String = "track-${nextTrackKeyCounter.incrementAndGet()}"
+
 data class NanaTrack(
     val uri: Uri,
     val title: String,
@@ -85,6 +89,7 @@ data class NanaTrack(
     val saavnId: String? = null,
     val onlineSource: NanaOnlineMusicSource = NanaOnlineMusicSource.JIOSAAVN,
     val onlineUrl: String? = null,
+    val stableKey: String = nextMusicTrackStableKey(),
 )
 
 data class NanaPlaybackProgress(
@@ -840,13 +845,27 @@ object NanaMusicPlayer {
         _progress.value = NanaPlaybackProgress(positionMs = pos, durationMs = dur)
     }
 
+    private const val PROGRESS_PERSIST_INTERVAL_MS = 5_000L
+
     private fun startProgressTicker() {
         progressTickerJob?.cancel()
         progressTickerJob = mainScope.launch {
+            var lastPersistAtMs = android.os.SystemClock.elapsedRealtime()
             while (true) {
                 val exo = synchronized(this@NanaMusicPlayer) { player }
                 if (exo == null || !_isPlaying.value) break
                 captureProgress(exo)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (nowMs - lastPersistAtMs >= PROGRESS_PERSIST_INTERVAL_MS) {
+                    lastPersistAtMs = nowMs
+                    synchronized(this@NanaMusicPlayer) {
+                        pendingSeekMs = _progress.value.positionMs
+                        pendingSeekIndex = _currentIndex.value
+                    }
+                    appContextRef?.let { ctx ->
+                        persistScope.launch { saveState(ctx) }
+                    }
+                }
                 delay(500L)
             }
         }
@@ -1104,9 +1123,19 @@ object NanaMusicPlayer {
 
     fun isPlaybackRequested(): Boolean = playRequested
 
-    fun canGoNext(): Boolean = _tracks.value.isNotEmpty()
+    fun canGoNext(): Boolean {
+        val size = _tracks.value.size
+        if (size <= 1) return false
+        if (_repeatMode.value == NanaRepeatMode.ALL || _shuffleEnabled.value) return true
+        return _currentIndex.value in 0 until (size - 1)
+    }
 
-    fun canGoPrevious(): Boolean = _tracks.value.isNotEmpty()
+    fun canGoPrevious(): Boolean {
+        val size = _tracks.value.size
+        if (size <= 1) return false
+        if (_repeatMode.value == NanaRepeatMode.ALL || _shuffleEnabled.value) return true
+        return _currentIndex.value in 1 until size
+    }
 
     fun clearQueue(context: Context) {
         guarded(context, "clearQueue") {
@@ -1239,6 +1268,7 @@ object NanaMusicPlayer {
 
             if (retryTrack != null) {
                 val retryId = retryTrack.saavnId!!
+                val retryGen = playbackGeneration.get()
                 lastRetrySaavnId = retryId
                 _lastError.value = appContext.getString(R.string.music_err_retrying, failedTitle)
                 persistScope.launch {
@@ -1254,18 +1284,17 @@ object NanaMusicPlayer {
                         // released (Mutex is not reentrant — the skip path
                         // takes it too).
                         var skipInstead = freshUrl.isNullOrBlank()
+                        var abortedRetry = false
                         if (!skipInstead) {
                             playMutex.withLock {
                                 currentCoroutineContext().ensureActive()
                                 val idx = synchronized(this@NanaMusicPlayer) { _currentIndex.value }
                                 val cur = synchronized(this@NanaMusicPlayer) { _tracks.value.getOrNull(idx) }
                                 val retryExo = synchronized(this@NanaMusicPlayer) { player }
-                                if (cur?.saavnId != retryId ||
-                                    cur.onlineSource != retryTrack.onlineSource ||
-                                    retryExo == null
-                                ) {
-                                    // The user moved on, or the player was
-                                    // released meanwhile — don't resurrect it.
+                                if (playbackGeneration.get() != retryGen || retryExo == null) {
+                                    abortedRetry = true
+                                } else if (cur?.saavnId != retryId || cur.onlineSource != retryTrack.onlineSource) {
+                                    // The user moved on — don't resurrect it.
                                     skipInstead = true
                                 } else {
                                     val updated = cur.copy(uri = Uri.parse(freshUrl!!))
@@ -1280,6 +1309,10 @@ object NanaMusicPlayer {
                                     // prepare/seekTo/play all throw
                                     // IllegalStateException from Dispatchers.IO.
                                     withContext(Dispatchers.Main) {
+                                        val stillLive = synchronized(this@NanaMusicPlayer) {
+                                            player === retryExo && playbackGeneration.get() == retryGen
+                                        }
+                                        if (!stillLive) return@withContext
                                         val pos = retryExo.currentPosition.coerceAtLeast(0L)
                                         retryExo.setMediaItem(buildMediaItem(updated))
                                         retryExo.prepare()
@@ -1292,7 +1325,7 @@ object NanaMusicPlayer {
                                 }
                             }
                         }
-                        if (skipInstead) skipToNextAfterError(appContext, failedTitle)
+                        if (skipInstead && !abortedRetry) skipToNextAfterError(appContext, failedTitle)
                     } catch (t: Throwable) {
                         if (t is CancellationException) throw t
                         logCrashToFile(appContext, "onPlayerError-retry", t)

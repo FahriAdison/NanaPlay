@@ -463,16 +463,16 @@ internal fun AppSettings.normalizedForAndroid(): AppSettings {
 
 class AuthStore(context: Context) {
     private val appContext = context.applicationContext
-    // Auth tokens are kept encrypted via the Android Keystore. If encrypted
-    // storage is unavailable on this device, fall back to plain internal
-    // storage rather than breaking sign-in — never crash here.
-    private val sharedPrefs: SharedPreferences by lazy {
+    // Auth tokens are kept strictly encrypted via the Android Keystore. If encrypted
+    // storage is unavailable, fail closed (drop stored tokens and force re-login)
+    // instead of persisting plaintext credentials.
+    private val sharedPrefs: SharedPreferences? by lazy {
         createSecurePrefs(appContext)
     }
     private val _state = MutableStateFlow(loadAndMigrate(context))
     val state: StateFlow<PersistedAuthState> = _state
 
-    private fun createSecurePrefs(appContext: Context): SharedPreferences {
+    private fun createSecurePrefs(appContext: Context): SharedPreferences? {
         val legacy = appContext.getSharedPreferences(SECURE_STORE_NAME, Context.MODE_PRIVATE)
         return try {
             val masterKey = MasterKey.Builder(appContext)
@@ -497,23 +497,30 @@ class AuthStore(context: Context) {
             if (encrypted.contains(KEY_DEVICE_ID)) legacy.edit().remove(KEY_DEVICE_ID).apply()
             encrypted
         } catch (t: Throwable) {
-            android.util.Log.w("AuthStore", "Encrypted prefs unavailable; using plaintext", t)
-            legacy
+            android.util.Log.e("AuthStore", "Encrypted prefs unavailable; failing closed and clearing stored auth tokens", t)
+            runCatching { legacy.edit().remove(KEY_AUTH).commit() }
+            runCatching { ExternalPrefs.get(appContext, STORE_NAME).edit().remove(KEY_AUTH).commit() }
+            null
         }
     }
 
     private fun loadAndMigrate(context: Context): PersistedAuthState {
+        val prefs = sharedPrefs
         val legacyPrefs = ExternalPrefs.get(context, STORE_NAME)
+        if (prefs == null) {
+            runCatching { legacyPrefs.edit().remove(KEY_AUTH).commit() }
+            return PersistedAuthState()
+        }
 
         // Migrate auth credentials if not yet in secure storage
-        val hasSecureAuth = sharedPrefs.contains(KEY_AUTH)
+        val hasSecureAuth = prefs.contains(KEY_AUTH)
         var migratedState: PersistedAuthState? = null
         if (!hasSecureAuth) {
             val legacyRaw = legacyPrefs.getString(KEY_AUTH, null)
             if (!legacyRaw.isNullOrBlank()) {
                 val parsed = runCatching { OpenNowJson.decodeFromString<PersistedAuthState>(legacyRaw) }.getOrNull()
                 if (parsed != null) {
-                    val secureCommitSuccess = sharedPrefs.edit().putString(KEY_AUTH, legacyRaw).commit()
+                    val secureCommitSuccess = prefs.edit().putString(KEY_AUTH, legacyRaw).commit()
                     if (secureCommitSuccess) {
                         migratedState = parsed
                         legacyPrefs.edit().remove(KEY_AUTH).commit()
@@ -524,10 +531,10 @@ class AuthStore(context: Context) {
 
         // Migrate device ID independently — always run even if auth was already migrated,
         // since hasSecureAuth being true does not guarantee KEY_DEVICE_ID is in secure storage.
-        if (!sharedPrefs.contains(KEY_DEVICE_ID)) {
+        if (!prefs.contains(KEY_DEVICE_ID)) {
             val legacyDeviceId = legacyPrefs.getString(KEY_DEVICE_ID, null)
             if (!legacyDeviceId.isNullOrBlank()) {
-                val secureCommitSuccess = sharedPrefs.edit().putString(KEY_DEVICE_ID, legacyDeviceId).commit()
+                val secureCommitSuccess = prefs.edit().putString(KEY_DEVICE_ID, legacyDeviceId).commit()
                 if (secureCommitSuccess) {
                     legacyPrefs.edit().remove(KEY_DEVICE_ID).commit()
                 }
@@ -541,7 +548,7 @@ class AuthStore(context: Context) {
     }
 
     private fun load(): PersistedAuthState {
-        val raw = sharedPrefs.getString(KEY_AUTH, null) ?: return PersistedAuthState()
+        val raw = sharedPrefs?.getString(KEY_AUTH, null) ?: return PersistedAuthState()
         return runCatching { OpenNowJson.decodeFromString<PersistedAuthState>(raw) }.getOrElse { PersistedAuthState() }
     }
 
@@ -550,7 +557,12 @@ class AuthStore(context: Context) {
     }
 
     fun save(next: PersistedAuthState) = synchronized(AUTH_STORE_LOCK) {
-        sharedPrefs.edit().putString(KEY_AUTH, OpenNowJson.encodeToString(next)).commit()
+        val prefs = sharedPrefs
+        if (prefs == null) {
+            _state.value = PersistedAuthState()
+            return@synchronized
+        }
+        prefs.edit().putString(KEY_AUTH, OpenNowJson.encodeToString(next)).commit()
         _state.value = next
     }
 
@@ -602,10 +614,11 @@ class AuthStore(context: Context) {
     }
 
     fun stableDeviceId(): String = synchronized(AUTH_STORE_LOCK) {
-        val existing = sharedPrefs.getString(KEY_DEVICE_ID, null)
+        val prefs = sharedPrefs ?: appContext.getSharedPreferences(SECURE_STORE_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_DEVICE_ID, null)
         if (!existing.isNullOrBlank()) return existing
         val next = UUID.randomUUID().toString()
-        sharedPrefs.edit().putString(KEY_DEVICE_ID, next).commit()
+        prefs.edit().putString(KEY_DEVICE_ID, next).commit()
         return next
     }
 }

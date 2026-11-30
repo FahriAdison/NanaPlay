@@ -384,4 +384,27 @@ class SdpToolsTest {
         a=rtpmap:101 rtx/90000
         a=fmtp:101 apt=100
         """.trimIndent()
+
+    @Test
+    fun preferCodecScopesPayloadTypesPerVideoSection() {
+        val multiVideoOffer = """
+            m=video 9 UDP/TLS/RTP/SAVPF 96 98
+            a=rtpmap:96 H264/90000
+            a=rtpmap:98 H265/90000
+            a=fmtp:98 profile-id=1
+            m=video 10 UDP/TLS/RTP/SAVPF 102 104
+            a=rtpmap:102 H264/90000
+            a=rtpmap:104 VP9/90000
+        """.trimIndent()
+
+        val munged = SdpTools.preferCodec(
+            multiVideoOffer,
+            StreamSettings(codec = VideoCodec.H265, colorQuality = ColorQuality.EightBit420),
+        )
+
+        assertTrue(munged.contains("m=video 9 UDP/TLS/RTP/SAVPF 98"))
+        assertFalse(munged.contains("a=rtpmap:96 H264/90000"))
+        assertTrue(munged.contains("m=video 10 UDP/TLS/RTP/SAVPF 102 104"))
+        assertTrue(munged.contains("a=rtpmap:104 VP9/90000"))
+    }
 }

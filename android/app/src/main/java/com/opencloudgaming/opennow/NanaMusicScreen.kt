@@ -83,7 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -220,11 +220,11 @@ private fun isCurrentOnlineSearchTrack(
 @Composable
 fun NanaMusicScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val tracks by NanaMusicPlayer.tracks.collectAsState()
-    val isPlaying by NanaMusicPlayer.isPlaying.collectAsState()
-    val currentIndex by NanaMusicPlayer.currentIndex.collectAsState()
-    val repeatMode by NanaMusicPlayer.repeatMode.collectAsState()
-    val shuffleEnabled by NanaMusicPlayer.shuffleEnabled.collectAsState()
+    val tracks by NanaMusicPlayer.tracks.collectAsStateWithLifecycle()
+    val isPlaying by NanaMusicPlayer.isPlaying.collectAsStateWithLifecycle()
+    val currentIndex by NanaMusicPlayer.currentIndex.collectAsStateWithLifecycle()
+    val repeatMode by NanaMusicPlayer.repeatMode.collectAsStateWithLifecycle()
+    val shuffleEnabled by NanaMusicPlayer.shuffleEnabled.collectAsStateWithLifecycle()
 
     var tab by remember { mutableIntStateOf(0) }
     var showNowPlayingSheet by remember { mutableStateOf(false) }
@@ -483,7 +483,7 @@ private fun NanaMusicLocalTab(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(entries, key = { _, entry -> "${entry.index}-${entry.value.uri}" }) { _, entry ->
+                itemsIndexed(entries, key = { _, entry -> entry.value.stableKey }) { _, entry ->
                     val index = entry.index
                     val track = entry.value
                     val selected = index == currentIndex
@@ -575,12 +575,12 @@ private fun NanaMusicOnlineTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isPlaying by NanaMusicPlayer.isPlaying.collectAsState()
-    val currentIndex by NanaMusicPlayer.currentIndex.collectAsState()
-    val tracks by NanaMusicPlayer.tracks.collectAsState()
+    val isPlaying by NanaMusicPlayer.isPlaying.collectAsStateWithLifecycle()
+    val currentIndex by NanaMusicPlayer.currentIndex.collectAsStateWithLifecycle()
+    val tracks by NanaMusicPlayer.tracks.collectAsStateWithLifecycle()
     // 1.0.29: surface playback failures + buffering so "can't play" is diagnosable.
-    val playbackError by NanaMusicPlayer.lastError.collectAsState()
-    val isBuffering by NanaMusicPlayer.isBuffering.collectAsState()
+    val playbackError by NanaMusicPlayer.lastError.collectAsStateWithLifecycle()
+    val isBuffering by NanaMusicPlayer.isBuffering.collectAsStateWithLifecycle()
 
     // 1.0.27: search state is hoisted to NanaMusicScreen so it survives tab
     // switches (previously `remember`ed here and reset on every tab change).
@@ -764,7 +764,7 @@ private fun NanaMusicOnlineTab(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(results, key = { idx, t -> "${t.source.name}:${t.saavnId}:$idx" }) { _, track ->
+                itemsIndexed(results, key = { _, t -> t.stableKey }) { _, track ->
                     val trackKey = "${track.source.name}:${track.saavnId}"
                     val isCurrentTrack = isCurrentOnlineSearchTrack(track, activeTrack)
                     val isThisPlaying = isCurrentTrack && isPlaying
@@ -964,7 +964,7 @@ private fun MiniPlayerProgressArtworkButton(
     onToggle: () -> Unit,
 ) {
     val context = LocalContext.current
-    val progress by NanaMusicPlayer.progress.collectAsState()
+    val progress by NanaMusicPlayer.progress.collectAsStateWithLifecycle()
     val fraction = if (progress.durationMs > 0L) {
         (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -1060,8 +1060,8 @@ private fun NanaNowPlayingSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isBuffering by NanaMusicPlayer.isBuffering.collectAsState()
-    val sleepTimerRemainingMs by NanaMusicPlayer.sleepTimerRemainingMs.collectAsState()
+    val isBuffering by NanaMusicPlayer.isBuffering.collectAsStateWithLifecycle()
+    val sleepTimerRemainingMs by NanaMusicPlayer.sleepTimerRemainingMs.collectAsStateWithLifecycle()
     val artRequest = remember(track.thumbnailUrl) {
         track.thumbnailUrl?.let { url ->
             ImageRequest.Builder(context)
@@ -1356,7 +1356,7 @@ private fun NanaNowPlayingSheet(
 private fun NowPlayingSeekSection(
     onSeek: (Long) -> Unit,
 ) {
-    val progress by NanaMusicPlayer.progress.collectAsState()
+    val progress by NanaMusicPlayer.progress.collectAsStateWithLifecycle()
     var draggingValue by remember { mutableStateOf<Float?>(null) }
     val durationMs = progress.durationMs.coerceAtLeast(0L)
     val effectivePosMs = draggingValue?.toLong() ?: progress.positionMs.coerceIn(0L, maxOf(durationMs, progress.positionMs))
@@ -1492,7 +1492,7 @@ private fun NanaQueueBottomSheet(
                         .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    itemsIndexed(tracks, key = { idx, t -> "${t.saavnId ?: t.uri}:$idx" }) { idx, item ->
+                    itemsIndexed(tracks, key = { _, t -> t.stableKey }) { idx, item ->
                         val isCurrent = idx == currentIndex
                         val thumbRequest = remember(item.thumbnailUrl) {
                             item.thumbnailUrl?.let { url ->
@@ -1583,7 +1583,7 @@ private fun NanaSleepTimerBottomSheet(
     onSelectMinutes: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val remainingMs by NanaMusicPlayer.sleepTimerRemainingMs.collectAsState()
+    val remainingMs by NanaMusicPlayer.sleepTimerRemainingMs.collectAsStateWithLifecycle()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = OpenNowPalette.Panel,
@@ -1643,8 +1643,8 @@ private fun NanaSleepTimerBottomSheet(
 private fun NanaMusicMoreBottomSheet(
     onDismiss: () -> Unit,
 ) {
-    val playerVolume by NanaMusicPlayer.playerVolume.collectAsState()
-    val autoPlayEnabled by NanaMusicPlayer.autoPlayEnabled.collectAsState()
+    val playerVolume by NanaMusicPlayer.playerVolume.collectAsStateWithLifecycle()
+    val autoPlayEnabled by NanaMusicPlayer.autoPlayEnabled.collectAsStateWithLifecycle()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = OpenNowPalette.Panel,

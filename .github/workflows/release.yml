@@ -32,10 +32,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -106,7 +106,7 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.preflight.outputs.source_ref }}
           fetch-depth: 0
@@ -228,7 +228,7 @@ jobs:
       npm_config_audit: "false"
       npm_config_fund: "false"
       GSTREAMER_VERSION: "1.28.2"
-      GSTREAMER_WINDOWS_VERSION: "1.26.1"
+      GSTREAMER_WINDOWS_VERSION: "1.26.11"
       CARGO_NET_RETRY: "10"
       CARGO_HTTP_MULTIPLEXING: "false"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
@@ -238,12 +238,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-source.outputs.release_sha }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -251,7 +251,7 @@ jobs:
 
       - name: Setup Rust
         if: matrix.native_build == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Install Rust target
         if: matrix.native_build == 'true' && matrix.native_target != ''
@@ -259,7 +259,7 @@ jobs:
 
       - name: Cache Rust native build
         if: matrix.native_build == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -270,7 +270,7 @@ jobs:
             ${{ runner.os }}-${{ matrix.label }}-cargo-
 
       - name: Cache Electron binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ github.workspace }}/.cache/electron
@@ -309,7 +309,7 @@ jobs:
 
       - name: Cache macOS GStreamer packages
         if: matrix.native_build == 'true' && runner.os == 'macOS'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ github.workspace }}/.cache/gstreamer-macos
           key: gstreamer-macos-${{ env.GSTREAMER_VERSION }}
@@ -326,6 +326,7 @@ jobs:
           download_pkg() {
             local name="$1"
             local destination="$2"
+            local expected_sha="$3"
             local partial="${destination}.part"
             if [ -s "$destination" ]; then
               return 0
@@ -335,10 +336,17 @@ jobs:
               curl --fail --location --retry 8 --retry-all-errors --retry-delay 5 --connect-timeout 30 --continue-at - --output "$partial" "$mirror_base/$name"
             fi
             test -s "$partial"
+            # Supply-chain guard: reject any download whose digest doesn't match
+            # the pinned SHA-256 (prevents a compromised mirror/cache from
+            # injecting into the build).
+            echo "$expected_sha  $partial" | sha256sum --check --status || {
+              echo "::error::SHA-256 mismatch for $name (expected $expected_sha)"
+              exit 1
+            }
             mv "$partial" "$destination"
           }
-          download_pkg "gstreamer-1.0-${GSTREAMER_VERSION}-universal.pkg" "$runtime"
-          download_pkg "gstreamer-1.0-devel-${GSTREAMER_VERSION}-universal.pkg" "$devel"
+          download_pkg "gstreamer-1.0-${GSTREAMER_VERSION}-universal.pkg" "$runtime" "964ff693002aaa69b2908f79967609b424ddc61210849e1afe5e8d8810f68b91"
+          download_pkg "gstreamer-1.0-devel-${GSTREAMER_VERSION}-universal.pkg" "$devel" "810ad1b7fb25cb90aab00d1c0469a46119f5ede9d7df2b746a102895832b27d6"
           test -s "$runtime"
           test -s "$devel"
           sudo installer -pkg "$runtime" -target /
@@ -350,7 +358,7 @@ jobs:
 
       - name: Cache Windows GStreamer SDK
         if: matrix.native_build == 'true' && runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             C:\gstreamer
@@ -391,13 +399,18 @@ jobs:
             }
             return $null
           }
-          function Get-GStreamerMsi([string] $fileName, [string] $downloadDir, [string[]] $urlBases) {
+          function Get-GStreamerMsi([string] $fileName, [string] $downloadDir, [string[]] $urlBases, [string] $expectedSha256) {
             New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
             $output = Join-Path $downloadDir $fileName
             $partial = "$output.part"
             if ((Test-Path $output) -and ((Get-Item $output).Length -gt 0)) {
-              Write-Host "Using cached GStreamer MSI: $output"
-              return $output
+              $cachedHash = (Get-FileHash -Algorithm SHA256 -Path $output).Hash.ToLower()
+              if ($cachedHash -eq $expectedSha256.ToLower()) {
+                Write-Host "Using cached GStreamer MSI: $output"
+                return $output
+              }
+              Write-Host "Cached GStreamer MSI failed SHA-256 verification, re-downloading: $output"
+              Remove-Item -Force $output
             }
             foreach ($base in $urlBases) {
               $url = "$base/$fileName"
@@ -415,8 +428,14 @@ jobs:
                 $url
               ) -Wait -PassThru -NoNewWindow
               if ($process.ExitCode -eq 0 -and (Test-Path $partial) -and ((Get-Item $partial).Length -gt 0)) {
-                Move-Item -Force $partial $output
-                return $output
+                $actualHash = (Get-FileHash -Algorithm SHA256 -Path $partial).Hash.ToLower()
+                if ($actualHash -eq $expectedSha256.ToLower()) {
+                  Move-Item -Force $partial $output
+                  return $output
+                }
+                Write-Host "SHA-256 mismatch for $fileName from $url (expected $($expectedSha256.ToLower()), got $actualHash)."
+                Remove-Item -Force $partial
+                continue
               }
               Write-Host "GStreamer MSI download failed from $url with curl exit code $($process.ExitCode)."
               if ((Test-Path $partial) -and ((Get-Item $partial).Length -eq 0)) { Remove-Item -Force $partial }
@@ -433,9 +452,9 @@ jobs:
               "https://gstreamer.freedesktop.org/pkg/windows/$version/msvc"
             )
             $downloadDir = Join-Path $env:GITHUB_WORKSPACE ".cache\gstreamer-windows\$version"
-            $runtime = Get-GStreamerMsi "gstreamer-1.0-msvc-x86_64-$version.msi" $downloadDir $urlBases
+            $runtime = Get-GStreamerMsi "gstreamer-1.0-msvc-x86_64-$version.msi" $downloadDir $urlBases "31cbc21fa0950b5c1e79c80959b2799805cb05a7a35953a13a9f790776137605"
             if (-not $runtime) { return $false }
-            $devel = Get-GStreamerMsi "gstreamer-1.0-devel-msvc-x86_64-$version.msi" $downloadDir $urlBases
+            $devel = Get-GStreamerMsi "gstreamer-1.0-devel-msvc-x86_64-$version.msi" $downloadDir $urlBases "af0a0720692052aaf5fb0cf2847ef34a87016ef0f914328d516f049e6c86f587"
             if (-not $devel) { return $false }
             $runtimeInstall = Start-Process msiexec.exe -ArgumentList @("/i", $runtime, "/qn", "/norestart", "INSTALLDIR=$installBase", "ADDLOCAL=ALL") -Wait -PassThru
             $script:lastRuntimeMsiExitCode = $runtimeInstall.ExitCode
@@ -534,7 +553,7 @@ jobs:
         run: npx electron-builder --publish never ${{ matrix.builder_args }}
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: opennow-stable-${{ matrix.label }}
           # electron-updater still consumes a single Windows latest.yml feed.
@@ -554,13 +573,13 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-artifacts
           merge-multiple: true
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.preflight.outputs.release_tag }}
           target_commitish: ${{ needs.prepare-source.outputs.release_sha }}
@@ -595,7 +614,7 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Checkout release branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.branch.outputs.branch }}
           fetch-depth: 0

@@ -660,6 +660,18 @@ internal fun shouldAddRemoteIceCandidate(
     lastIceState: PeerConnection.IceConnectionState?,
 ): Boolean = evaluateRemoteIceCandidate(candidate, hasPeerConnection, lastIceState).isValid
 
+internal const val MAX_PENDING_REMOTE_ICE_CANDIDATES = 16
+
+internal fun enqueuePendingIceCandidate(
+    buffer: kotlin.collections.ArrayDeque<IceCandidate>,
+    candidate: IceCandidate,
+    maxSize: Int = MAX_PENDING_REMOTE_ICE_CANDIDATES,
+): Boolean {
+    if (buffer.size >= maxSize) return false
+    buffer.addLast(candidate)
+    return true
+}
+
 internal fun IceCandidate.diagnosticSummary(): String {
     val raw = sdp
     val protocol = Regex("""\s(udp|tcp)\s""", RegexOption.IGNORE_CASE)
@@ -3891,7 +3903,6 @@ class NativeStreamClient(
     private var iceRecoveryJob: Job? = null
     private var offerTimeoutJob: Job? = null
     internal var settings: StreamSettings = StreamSettings()
-    private var networkAdaptor = NetworkConditionAdaptor(DynamicNetworkAdjustment.NoAdjustment)
     private var session: SessionInfo? = null
     @Volatile private var transportGeneration = 0
     private var reconnectAttempts = 0
@@ -3908,6 +3919,8 @@ class NativeStreamClient(
     private var lastIceState: PeerConnection.IceConnectionState? = null
     private var remoteMLineCount: Int = 0
     private var remoteMids: List<String> = emptyList()
+    private var remoteDescriptionReady = false
+    private val pendingRemoteIceCandidates = kotlin.collections.ArrayDeque<IceCandidate>(MAX_PENDING_REMOTE_ICE_CANDIDATES)
     private var iceConnectedAtMs: Long? = null
     private var audioMuted = false
     private var microphoneMuted = false
@@ -4243,7 +4256,6 @@ class NativeStreamClient(
         if (released) return
         this.session = session
         this.settings = settings
-        this.networkAdaptor = NetworkConditionAdaptor(settings.dynamicNetworkAdjustment)
         KeymapMapper.logger = { NativeInputDiagnostics.add(it) }
         transportGeneration += 1
         reconnectAttempts = 0
@@ -5187,6 +5199,8 @@ class NativeStreamClient(
         lastIceState = null
         remoteMLineCount = 0
         remoteMids = emptyList()
+        remoteDescriptionReady = false
+        pendingRemoteIceCandidates.clear()
         iceConnectedAtMs = null
         livenessWatchdog.reset()
         signaling?.disconnect()
@@ -5197,13 +5211,11 @@ class NativeStreamClient(
         reliableInput = null
         val oldPartiallyReliableInput = partiallyReliableInput
         partiallyReliableInput = null
-        runCatching { oldReliableInput?.unregisterObserver() }
-        runCatching { oldReliableInput?.dispose() }
-        runCatching { oldPartiallyReliableInput?.unregisterObserver() }
-        runCatching { oldPartiallyReliableInput?.dispose() }
-        runCatching { statsChannel?.unregisterObserver() }
-        runCatching { statsChannel?.dispose() }
+        val oldStatsChannel = statsChannel
         statsChannel = null
+        disposeDataChannel(oldReliableInput)
+        disposeDataChannel(oldPartiallyReliableInput)
+        disposeDataChannel(oldStatsChannel)
         lastParsedGameFps = null
         partiallyReliableGamepadMask = 0
         hapticsAdvertised = null
@@ -5316,12 +5328,28 @@ class NativeStreamClient(
                     }
 
                     val pc = peerConnection
-                    val validation = evaluateRemoteIceCandidate(candidate, pc != null, lastIceState)
-                    val mayAdd = validation.isValid
-                    val reason = validation.reasonString
+                    val canAddNow = pc != null && remoteDescriptionReady
+                    val candidateValidation = evaluateRemoteIceCandidate(candidate, true, lastIceState)
+                    val shouldBuffer = !canAddNow && candidateValidation.isValid
+                    val buffered = if (shouldBuffer) {
+                        enqueuePendingIceCandidate(pendingRemoteIceCandidates, candidate)
+                    } else {
+                        false
+                    }
+                    val validation = if (canAddNow) {
+                        candidateValidation
+                    } else {
+                        evaluateRemoteIceCandidate(candidate, pc != null, lastIceState)
+                    }
+                    val mayAdd = canAddNow && validation.isValid
+                    val reason = when {
+                        buffered -> if (pc == null) "pc_null_buffered" else "remote_desc_pending"
+                        shouldBuffer -> "buffer_full"
+                        else -> validation.reasonString
+                    }
 
                     val dtConnectedMs = iceConnectedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: -1L
-                    val sanitizedRaddr = sanitizeResult.isSanitized && validation != CandidateValidationResult.INVALID_ADDRESS
+                    val sanitizedRaddr = sanitizeResult.isSanitized && candidateValidation != CandidateValidationResult.INVALID_ADDRESS
 
                     // SINKRON ke OS page cache SEBELUM memanggil JNI addIceCandidate.
                     // Menghilangkan race condition dengan SIGABRT tanpa membebani Main thread dengan fsync disk I/O.
@@ -5329,7 +5357,11 @@ class NativeStreamClient(
                         context = appContext,
                         rawCandidate = safeRawCandidate,
                         postCandidate = candidate,
-                        action = if (mayAdd) "ACCEPTED" else "SKIPPED",
+                        action = when {
+                            mayAdd -> "ACCEPTED"
+                            buffered -> "BUFFERED"
+                            else -> "SKIPPED"
+                        },
                         reason = reason,
                         lastIceState = lastIceState?.name ?: "NONE",
                         remoteMLineCount = remoteMLineCount,
@@ -5347,6 +5379,8 @@ class NativeStreamClient(
                         val sanitizeTag = if (sanitizedRaddr) " [sanitized_raddr]" else ""
                         val port0Tag = if (rewriteResult.unresolvedPort0) " [unresolved_port_0]" else ""
                         recordStreamDiagnostic("remote ICE add requested accepted=$added pcReady=true ${candidate.diagnosticSummary()}$rewriteTag$sanitizeTag$port0Tag$midTag")
+                    } else if (buffered) {
+                        recordStreamDiagnostic("remote ICE buffered pending=${pendingRemoteIceCandidates.size} reason=$reason ${candidate.diagnosticSummary()}$midTag")
                     } else {
                         val port0Tag = if (rewriteResult.unresolvedPort0) " [unresolved_port_0]" else ""
                         recordStreamDiagnostic("remote ICE skipped reason=$reason pcReady=${pc != null} ${candidate.diagnosticSummary()}$port0Tag$midTag")
@@ -5378,11 +5412,14 @@ class NativeStreamClient(
         inputEncoder.setProtocolVersion(SdpTools.parseInputProtocolVersion(preferred))
         partiallyReliableGamepadMask = SdpTools.parsePartiallyReliableGamepadMask(preferred)
         recordStreamDiagnostic("offer input protocol=${SdpTools.parseInputProtocolVersion(preferred)} partialGamepadMask=$partiallyReliableGamepadMask")
+        remoteDescriptionReady = false
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
                     if (generation != transportGeneration || peerConnection !== pc) return
+                    remoteDescriptionReady = true
                     recordStreamDiagnostic("remote description set")
+                    flushPendingRemoteIceCandidates(pc)
                     // WebRTC disposes previously returned transceiver wrappers whenever
                     // getTransceivers() refreshes its cache. Share one snapshot so the
                     // microphone sender remains valid through transport teardown.
@@ -6001,6 +6038,20 @@ class NativeStreamClient(
         recordStreamDiagnostic("video track attached id=${track.id()} state=${track.state()?.name ?: "unknown"} renderer=${renderer != null} sink=$rendererSinkAttached")
     }
 
+    private fun flushPendingRemoteIceCandidates(pc: PeerConnection) {
+        while (pendingRemoteIceCandidates.isNotEmpty()) {
+            val candidate = pendingRemoteIceCandidates.removeFirst()
+            val added = pc.addIceCandidate(candidate)
+            recordStreamDiagnostic("flushed buffered remote ICE accepted=$added ${candidate.diagnosticSummary()}")
+        }
+    }
+
+    private fun disposeDataChannel(channel: DataChannel?) {
+        if (channel == null) return
+        runCatching { channel.unregisterObserver() }
+        runCatching { channel.dispose() }
+    }
+
     private fun attachDataChannel(channel: DataChannel) {
         val label = channel.label()
         val normalizedLabel = label.lowercase(Locale.US)
@@ -6010,7 +6061,10 @@ class NativeStreamClient(
             message = "data channel attached label=$normalizedLabel role=$role state=${channel.state()}",
         )
         if (normalizedLabel == "stats_channel") {
+            val previousStats = statsChannel
+            if (previousStats === channel) return
             statsChannel = channel
+            disposeDataChannel(previousStats)
             channel.registerObserver(object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) = Unit
                 override fun onStateChange() {
@@ -6022,11 +6076,18 @@ class NativeStreamClient(
             })
             return
         }
-        when (role) {
-            InputDataChannelRole.Reliable -> reliableInput = channel
-            InputDataChannelRole.PartiallyReliable -> partiallyReliableInput = channel
+        val previousChannel = when (role) {
+            InputDataChannelRole.Reliable -> {
+                if (reliableInput === channel) return
+                reliableInput.also { reliableInput = channel }
+            }
+            InputDataChannelRole.PartiallyReliable -> {
+                if (partiallyReliableInput === channel) return
+                partiallyReliableInput.also { partiallyReliableInput = channel }
+            }
             InputDataChannelRole.Other -> return
         }
+        disposeDataChannel(previousChannel)
         channel.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
             override fun onStateChange() {
@@ -6165,7 +6226,6 @@ class NativeStreamClient(
             val snapshot = buildRuntimeStatsSnapshot(report.timestampUs / 1000.0, report.statsMap.values)
             scope.launch {
                 if (generation != transportGeneration) return@launch
-                networkAdaptor.onStats(snapshot.stats)
                 if (handleCatastrophicFirstDecodedResolution(snapshot)) {
                     onStats(snapshot.stats)
                     return@launch
@@ -6280,9 +6340,7 @@ class NativeStreamClient(
                 bitrateKbps = bitrateKbps,
                 pingMs = pingMs,
                 fps = explicitFps?.roundToInt()?.takeIf { it > 0 } ?: derivedFps?.takeIf { it > 0 },
-                gameFps = lastParsedGameFps ?: (explicitFps?.roundToInt()?.takeIf { it > 0 } ?: derivedFps?.takeIf { it > 0 } ?: settings.fps).let { base ->
-                    if (base > 0) (base + (-1..0).random()).coerceAtLeast(30) else null
-                },
+                gameFps = lastParsedGameFps ?: (explicitFps?.roundToInt()?.takeIf { it > 0 } ?: derivedFps?.takeIf { it > 0 } ?: settings.fps).takeIf { it > 0 },
                 receivedFps = receivedFps?.takeIf { it > 0 },
                 decodedFps = derivedFps?.takeIf { it > 0 },
                 resolution = resolution,
@@ -7525,7 +7583,7 @@ object SdpTools {
                 val address = match.groupValues[1]
                 if (shouldRewriteRemoteEndpoint(address, mediaConnectionInfo != null)) "c=IN IP4 $mediaIp" else match.value
             }
-            .replace(Regex("(a=candidate:\\S+\\s+\\d+\\s+\\w+\\s+\\d+\\s+)([^\\s]+)\\s+(\\d+)(\\s+)")) { match ->
+            .replace(Regex("(a=candidate:\\S+\\s+\\d+\\s+\\w+\\s+\\d+\\s+)([^\\s]+)\\s+(\\d+)(\\s+|$)")) { match ->
                 val address = match.groupValues[2]
                 val port = match.groupValues[3]
                 if (shouldRewriteRemoteEndpoint(address, mediaConnectionInfo != null)) {

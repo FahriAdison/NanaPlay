@@ -877,4 +877,12 @@ class GfnApiTest {
         assertFalse(shouldUseBrowserIdentity(appLaunchMode = GfnAppLaunchMode.GAMEPAD_FRIENDLY))
         assertFalse(shouldUseBrowserIdentity(appLaunchMode = GfnAppLaunchMode.DEFAULT))
     }
+
+    @Test
+    fun shouldSendProxyCredentialsOnlyForHttpsWithUsername() {
+        assertTrue(shouldSendProxyCredentials("https", "user"))
+        assertFalse(shouldSendProxyCredentials("http", "user"))
+        assertFalse(shouldSendProxyCredentials("socks5", "user"))
+        assertFalse(shouldSendProxyCredentials("https", ""))
+    }
 }

@@ -521,9 +521,13 @@ internal fun buildMinimalClaimRequestBody(
 private data class SessionProxyConfig(
     val normalizedUrl: String,
     val proxy: Proxy,
+    val scheme: String,
     val username: String,
     val password: String,
 )
+
+internal fun shouldSendProxyCredentials(scheme: String, username: String): Boolean =
+    scheme.equals("https", ignoreCase = true) && username.isNotBlank()
 
 private val sessionProxyClients = mutableMapOf<String, OkHttpClient>()
 
@@ -534,7 +538,7 @@ private fun sessionProxyHttpClient(settings: StreamSettings, fallback: OkHttpCli
             fallback.newBuilder()
                 .proxy(proxyConfig.proxy)
                 .apply {
-                    if (proxyConfig.username.isNotBlank()) {
+                    if (shouldSendProxyCredentials(proxyConfig.scheme, proxyConfig.username)) {
                         proxyAuthenticator { _, response ->
                             if (response.request.header("Proxy-Authorization") != null) {
                                 return@proxyAuthenticator null
@@ -566,10 +570,11 @@ private fun resolveSessionProxyConfig(settings: StreamSettings): SessionProxyCon
     }
     val username = uri.userInfo?.substringBefore(":")?.let(::urlDecode).orEmpty()
     val password = uri.userInfo?.substringAfter(":", "")?.let(::urlDecode).orEmpty()
-    val credentials = if (username.isBlank()) "" else "${urlEncode(username)}${if (password.isNotEmpty()) ":${urlEncode(password)}" else ""}@"
+    val credentials = if (!shouldSendProxyCredentials(scheme, username)) "" else "${urlEncode(username)}${if (password.isNotEmpty()) ":${urlEncode(password)}" else ""}@"
     return SessionProxyConfig(
         normalizedUrl = "$scheme://$credentials$host:$port",
         proxy = Proxy(proxyType, InetSocketAddress.createUnresolved(host, port)),
+        scheme = scheme,
         username = username,
         password = password,
     )

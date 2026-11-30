@@ -296,4 +296,14 @@ class RemoteIceGuardTest {
             assertTrue("Underlying exception must be NullPointerException", e.targetException is NullPointerException)
         }
     }
+
+    @Test
+    fun enqueuePendingIceCandidate_respectsMaxBufferLimit() {
+        val buffer = kotlin.collections.ArrayDeque<IceCandidate>()
+        repeat(MAX_PENDING_REMOTE_ICE_CANDIDATES) { idx ->
+            assertTrue(enqueuePendingIceCandidate(buffer, IceCandidate("0", 0, "candidate:$idx 1 UDP 1 1.1.1.1 1 typ host")))
+        }
+        assertFalse(enqueuePendingIceCandidate(buffer, IceCandidate("0", 0, "candidate:extra 1 UDP 1 1.1.1.1 1 typ host")))
+        assertEquals(MAX_PENDING_REMOTE_ICE_CANDIDATES, buffer.size)
+    }
 }

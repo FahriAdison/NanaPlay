@@ -86,8 +86,15 @@ internal object RemoteIceLog {
             } else {
                 buffer
             }
-            FileOutputStream(file, false).use { fos ->
+            // Atomic swap: write to temp file then rename so a concurrent
+            // reader never observes a half-written (truncated) log.
+            val tmp = File(file.parentFile, file.name + ".trim.tmp")
+            FileOutputStream(tmp, false).use { fos ->
                 fos.write(trimmedBytes)
+                fos.fd.sync()
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
             }
         }
     }

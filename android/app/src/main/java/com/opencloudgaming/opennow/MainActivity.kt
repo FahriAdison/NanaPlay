@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val shouldHide = isLandscape && when (state.page) {
-                    AppPage.Home, AppPage.Library, AppPage.Music ->
+                    AppPage.Home, AppPage.Library ->
                         state.settings.consoleModeEnabled || state.searchOverlayActive
                     AppPage.Settings -> true
                     else -> false
@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
                     val runnable = Runnable {
                         latestUiState?.let { s ->
                             val stillShouldHide = when (s.page) {
-                                AppPage.Home, AppPage.Library, AppPage.Music ->
+                                AppPage.Home, AppPage.Library ->
                                     s.settings.consoleModeEnabled || s.searchOverlayActive
                                 AppPage.Settings -> true
                                 else -> false
@@ -420,7 +420,7 @@ class MainActivity : ComponentActivity() {
         // 1.0.52: use tracked orientation, not resources.configuration (can be stale)
         if (lastKnownOrientation != Configuration.ORIENTATION_LANDSCAPE) return false
         return when (state.page) {
-            AppPage.Home, AppPage.Library, AppPage.Music ->
+            AppPage.Home, AppPage.Library ->
                 state.settings.consoleModeEnabled || state.searchOverlayActive
             AppPage.Settings -> true
             else -> false

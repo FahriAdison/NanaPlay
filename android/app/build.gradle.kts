@@ -128,7 +128,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
@@ -163,9 +162,6 @@ kotlin {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
-
     implementation(project(":keymap"))
     implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.06.00"))
@@ -183,7 +179,6 @@ dependencies {
     implementation("androidx.media3:media3-common:1.10.1")
     implementation("androidx.media3:media3-exoplayer:1.10.1")
     implementation("androidx.media3:media3-ui:1.10.1")
-    implementation("androidx.media3:media3-session:1.10.1")
     implementation("androidx.work:work-runtime:2.11.2")
 
     implementation("io.coil-kt.coil3:coil-compose:3.4.0")

@@ -533,25 +533,6 @@
     <string name="codec_yes">ya</string>
     <string name="codec_no">tidak</string>
     <string name="codec_diagnostics_header">Diagnostik codec NanaPlay Android</string>
-    <!-- NanaPlay 1.0.43: pesan error music player -->
-    <string name="music_err_generic">Terjadi kesalahan (%1$s). Coba lagi.</string>
-    <string name="music_err_restore_failed">Gagal memulihkan playlist terakhir.</string>
-    <string name="music_err_retrying">Mencoba ulang: %1$s…</string>
-    <string name="music_err_play_failed_next">Gagal memutar: %1$s, lanjut ke berikutnya</string>
-    <string name="music_err_play_failed_end">Gagal memutar: %1$s. Tidak ada lagu lain yang bisa diputar.</string>
-    <string name="music_err_consecutive_failures">Pemutaran dihentikan: terlalu banyak lagu gagal beruntun.</string>
-    <string name="music_err_cannot_play">Tidak bisa memutar lagu ini. Coba lagi.</string>
-    <string name="music_err_add_tracks">%1$d dari %2$d track gagal ditambahkan</string>
-    <string name="music_err_online_unavailable">Musik online tidak tersedia untuk sementara</string>
-    <string name="music_err_no_valid_files">Tidak bisa menambah lagu: tidak ada file valid yang dipilih.</string>
-    <string name="music_err_add_failed">Gagal menambah lagu. Coba lagi.</string>
-    <string name="music_err_persist_permission">Akses ke %1$d file gagal disimpan — file bisa hilang setelah aplikasi dibuka ulang. Coba pilih lagi.</string>
-    <string name="music_notif_channel">Pemutaran musik</string>
-    <!-- NanaPlay 1.0.43: tab musik -->
-    <string name="music_tab_my_music">Musik Saya</string>
-    <string name="music_tab_online">Online</string>
-    <string name="music_add">Tambah</string>
-    <string name="music_search_hint">Cari lagu, artis…</string>
     <string name="action_done">Selesai</string>
     <string name="action_send">Kirim</string>
     <string name="action_ok">OK</string>
@@ -732,7 +713,6 @@
     <!-- Mode konsol -->
     <string name="console_genre_all">Semua</string>
     <string name="console_cc_home">Beranda</string>
-    <string name="console_cc_music">Musik</string>
     <string name="console_content_show">Tampilkan</string>
     <string name="console_content_hide">Sembunyikan</string>
     <string name="console_remove_from_favorites">Hapus dari favorit</string>
@@ -782,41 +762,4 @@
     <string name="settings_slide_direct_click">Geser &amp; Klik Langsung</string>
     <string name="settings_slide_direct_click_desc">Geser untuk arahkan kursor, ketuk 2x cepat untuk klik langsung di titik jari</string>
     <string name="settings_app_updates">Pembaruan aplikasi</string>
-    <string name="music_notif_shuffle_on">Acak aktif</string>
-    <string name="music_notif_shuffle_off">Acak mati</string>
-    <string name="music_notif_repeat_off">Ulang mati</string>
-    <string name="music_notif_repeat_all">Ulang semua</string>
-    <string name="music_notif_repeat_one">Ulang satu</string>
-    <string name="music_sleep_timer_ended">Timer tidur selesai — musik dijeda</string>
-    <string name="music_filter_all">Semua</string>
-    <string name="music_filter_songs">Lagu</string>
-    <string name="music_filter_long_mixes">Mix &amp; Panjang</string>
-    <string name="music_online_empty">Tidak ada hasil</string>
-    <string name="music_online_unavailable">Musik online sedang tidak tersedia</string>
-    <string name="music_online_unavailable_hint">Layanan musik mungkin bermasalah. Musik lokal tetap berjalan.</string>
-    <string name="music_now_playing_header">Sedang Diputar</string>
-    <string name="music_now_playing_online">Musik Online</string>
-    <string name="music_now_playing_local">Musik Saya</string>
-    <string name="music_queue">Antrean</string>
-    <string name="music_queue_empty">Antrean kosong</string>
-    <string name="music_queue_count">%1$d lagu</string>
-    <string name="music_sleep_timer">Timer</string>
-    <string name="music_sleep_timer_off">Mati</string>
-    <string name="music_sleep_timer_minutes">%1$d mnt</string>
-    <string name="music_action_shuffle">Acak</string>
-    <string name="music_action_repeat">Ulang</string>
-    <string name="music_action_more">Lainnya</string>
-    <string name="music_volume_label">Volume musik</string>
-    <string name="music_volume_hint">Seimbangkan dengan audio game GeForce NOW</string>
-    <string name="music_autoplay_label">Putar Otomatis</string>
-    <string name="music_autoplay_desc">Lanjutkan lagu serupa saat antrean habis</string>
-    <string name="music_play_label">Putar</string>
-    <string name="music_pause_label">Jeda</string>
-    <string name="music_previous_label">Sebelumnya</string>
-    <string name="music_next_label">Berikutnya</string>
-    <string name="music_collapse_label">Tutup</string>
-    <string name="music_no_artist">Artis tidak diketahui</string>
-    <string name="music_screen_title">Musik</string>
-    <string name="music_subtitle_local">Putar musik dari penyimpanan perangkat</string>
-    <string name="music_subtitle_online">Cari dan putar musik online</string>
 </resources>

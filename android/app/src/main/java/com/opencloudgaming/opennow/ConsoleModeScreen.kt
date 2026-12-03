@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -108,7 +107,6 @@ internal fun Modifier.blurCompat(radius: Dp): Modifier =
 internal fun controlCenterButtonLabel(key: String): String = when (key) {
     "home" -> stringResource(R.string.console_cc_home)
     "library" -> stringResource(R.string.nav_library)
-    "music" -> stringResource(R.string.console_cc_music)
     "settings" -> stringResource(R.string.nav_settings)
     else -> key.replaceFirstChar { it.uppercase() }
 }
@@ -636,13 +634,12 @@ internal fun ConsoleModeScreen(
             val ccButtons = mapOf(
                 "home" to (Icons.Filled.Home to AppPage.Home),
                 "library" to (Icons.Filled.CollectionsBookmark to AppPage.Library),
-                "music" to (Icons.Filled.MusicNote to AppPage.Music),
                 "settings" to (Icons.Filled.Settings to AppPage.Settings),
             )
-            // Ensure all keys exist in order (migration for new buttons)
+            // Ensure all valid keys exist in order and ignore removed keys from old saved state
             val effectiveOrder = remember(ccOrder) {
-                val defaults = listOf("home", "library", "music", "settings")
-                (ccOrder + defaults).distinct()
+                val defaults = listOf("home", "library", "settings")
+                (ccOrder.filter { it in ccButtons } + defaults).distinct()
             }
             Box(
                 Modifier
@@ -860,14 +857,6 @@ internal fun ConsoleRibbon(
                 icon = Icons.Filled.CollectionsBookmark,
                 selected = currentPage == AppPage.Library,
                 onClick = { onTabSelected(AppPage.Library) },
-            )
-        }
-        // Music
-        if ("music" !in hiddenTabs) {
-            RibbonTab(
-                icon = Icons.Filled.MusicNote,
-                selected = currentPage == AppPage.Music,
-                onClick = { onTabSelected(AppPage.Music) },
             )
         }
         // Settings

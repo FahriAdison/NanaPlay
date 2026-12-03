@@ -132,7 +132,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -1966,10 +1965,10 @@ private fun MainShell(
             phoneLandscapeChrome
         // 1.0.49: console mode hides ALL system chrome (bottom bar + nav rail)
         // in both orientations — it has its own ribbon for navigation.
-        // 1.0.51: extended to Music and Settings pages for consistent console UI.
+        // 1.0.51: extended to Settings page for consistent console UI.
         val consoleModeActive = state.settings.consoleModeEnabled &&
             (state.page == AppPage.Home || state.page == AppPage.Library ||
-             state.page == AppPage.Music || state.page == AppPage.Settings)
+             state.page == AppPage.Settings)
         val scrollChromePage = state.page == AppPage.Home || state.page == AppPage.Library
         val tvCatalogChrome = tvProfile && scrollChromePage
         val storeControlsInTopBar = (phoneLandscapeChrome || tvCatalogChrome) && state.page == AppPage.Home
@@ -2048,16 +2047,6 @@ private fun MainShell(
                                     },
                                     iconRes = R.drawable.ic_tab_library,
                                     label = stringResource(R.string.nav_library),
-                                )
-                                // NanaPlay 1.0.25: local music player tab.
-                                BottomNavVectorItem(
-                                    selected = state.page == AppPage.Music,
-                                    onClick = {
-                                        visibleSearchTarget = null
-                                        viewModel.setPage(AppPage.Music)
-                                    },
-                                    imageVector = Icons.Filled.MusicNote,
-                                    label = "Music",
                                 )
                                 BottomNavItem(
                                     selected = state.page == AppPage.Settings,
@@ -2271,26 +2260,6 @@ private fun MainShell(
                                     )
                                 }
                                 AppPage.Stream -> StreamScreen(state, viewModel)
-                                // NanaPlay 1.0.25: local music player page.
-                                AppPage.Music -> if (state.settings.consoleModeEnabled) {
-                                    // 1.0.51: console-style wrapper with ribbon for Music
-                                    Column(Modifier.fillMaxSize().background(OpenNowPalette.Background)) {
-                                        ConsoleRibbon(
-                                            currentPage = AppPage.Music,
-                                            onTabSelected = { viewModel.setPage(it) },
-                                            onSearchSelected = { revealSearch(SearchTarget.Store) },
-                                            hiddenTabs = state.settings.controlCenterHidden,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                                        )
-                                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                                            NanaMusicScreen()
-                                        }
-                                    }
-                                } else {
-                                    NanaMusicScreen()
-                                }
                             }
                         }
                         if (showMinimizedQueueDock && showNavigationRail) {
@@ -2524,14 +2493,6 @@ private fun AppNavigationRail(
                         label = stringResource(R.string.nav_library),
                         iconSize = if (largeIcons) 30.dp else 24.dp,
                     )
-                    // NanaPlay 1.0.25: local music player tab.
-                    AppNavigationRailVectorItem(
-                        selected = state.page == AppPage.Music,
-                        onClick = { onNavigate(AppPage.Music) },
-                        imageVector = Icons.Filled.MusicNote,
-                        label = "Music",
-                        iconSize = if (largeIcons) 30.dp else 24.dp,
-                    )
                     AppNavigationRailItem(
                         selected = state.page == AppPage.Settings,
                         onClick = { onNavigate(AppPage.Settings) },
@@ -2628,44 +2589,6 @@ private fun AppNavigationRailItem(
     )
 }
 
-/** NanaPlay 1.0.25: [AppNavigationRailItem] variant for Material ImageVector icons (Music tab). */
-@Composable
-private fun AppNavigationRailVectorItem(
-    selected: Boolean,
-    onClick: () -> Unit,
-    imageVector: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
-    iconSize: Dp = 24.dp,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val accent = MaterialTheme.colorScheme.primary
-    NavigationRailItem(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
-            .then(
-                if (focused) Modifier.border(2.dp, accent, RoundedCornerShape(12.dp)) else Modifier
-            ),
-        colors = NavigationRailItemDefaults.colors(
-            selectedIconColor = accent,
-            selectedTextColor = accent,
-            indicatorColor = if (focused) accent.copy(alpha = 0.35f) else accent.copy(alpha = 0.18f),
-            unselectedIconColor = if (focused) Color.White else TextMuted,
-            unselectedTextColor = if (focused) Color.White else TextMuted,
-        ),
-        icon = {
-            Icon(
-                imageVector = imageVector,
-                contentDescription = label,
-                modifier = Modifier.size(iconSize),
-            )
-        },
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-    )
-}
-
 private data class TopBarMusicControl(
     val visible: Boolean,
     val playing: Boolean,
@@ -2682,28 +2605,6 @@ private fun RowScope.BottomNavItem(selected: Boolean, onClick: () -> Unit, iconR
         icon = {
             Icon(
                 painter = painterResource(iconRes),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-            )
-        },
-    )
-}
-
-/** NanaPlay 1.0.25: variant of [BottomNavItem] for Material ImageVector icons (Music tab). */
-@Composable
-private fun RowScope.BottomNavVectorItem(
-    selected: Boolean,
-    onClick: () -> Unit,
-    imageVector: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-) {
-    BottomNavItemContent(
-        selected = selected,
-        onClick = onClick,
-        label = label,
-        icon = {
-            Icon(
-                imageVector = imageVector,
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
             )
@@ -7392,8 +7293,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var exitConfirmOpen by remember { mutableStateOf(false) }
     var keyboardOpen by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
-    // NanaPlay 1.0.25: in-stream local music mini player.
-    var musicMiniPlayerOpen by remember { mutableStateOf(false) }
     // NanaPlay 1.0.26: floating in-stream browser.
     var browserOpen by remember { mutableStateOf(false) }
     var audioMuted by remember { mutableStateOf(false) }
@@ -8539,7 +8438,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     touchControlsEnabled = state.settings.androidTouch.enabled,
                     keyboardOpen = keyboardOpen,
                     isRecording = recordingPhase == StreamRecorderPhase.Recording,
-                    musicMiniPlayerOpen = musicMiniPlayerOpen,
                     browserOpen = browserOpen,
                     onFabPositionChange = { x, y ->
                         // F-11: persist via the atomic update-transform, not replace(): the
@@ -8556,21 +8454,11 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     onToggleTouchControls = toggleTouchGamepadControls,
                     onTakeScreenshot = { takeScreenshot() },
                     onToggleRecording = { toggleStreamRecording() },
-                    onToggleMusic = { musicMiniPlayerOpen = !musicMiniPlayerOpen },
                     onToggleBrowser = { browserOpen = !browserOpen },
                 )
             }
-            LaunchedEffect(musicMiniPlayerOpen, browserOpen) {
+            LaunchedEffect(browserOpen) {
                 (activity as? MainActivity)?.enforceStreamSystemUiFromInput(bypassDebounce = true)
-            }
-            // NanaPlay 1.0.25: in-stream music mini player, bottom-center above the keyboard bar.
-            if (musicMiniPlayerOpen) {
-                AnimatedLaunchOverlay(Modifier.align(Alignment.BottomCenter)) {
-                    StreamMusicMiniPlayer(
-                        onClose = { musicMiniPlayerOpen = false },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                }
             }
             // NanaPlay 1.0.26: floating in-stream browser (interactive maps, etc.).
             if (browserOpen) {
@@ -8596,60 +8484,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
 }
 
 /**
- * NanaPlay 1.0.25 — compact in-stream music mini player. Toggled from the
- * quick-access status bar; music keeps playing while the stream runs (the
- * player never takes audio focus, so it mixes with game audio).
- */
-@Composable
-private fun StreamMusicMiniPlayer(
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val tracks by NanaMusicPlayer.tracks.collectAsState()
-    val isPlaying by NanaMusicPlayer.isPlaying.collectAsState()
-    val currentIndex by NanaMusicPlayer.currentIndex.collectAsState()
-    Box(
-        modifier
-            .widthIn(max = 460.dp)
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .streamTouchPassthrough(PASSTHROUGH_ID_MUSIC_MINI),
-    ) {
-        Box(Modifier.fillMaxWidth()) {
-            NanaMusicControlBar(
-                title = tracks.getOrNull(currentIndex)?.title ?: "No music added — use the Music tab",
-                isPlaying = isPlaying,
-                hasTracks = tracks.isNotEmpty(),
-                onToggle = { NanaMusicPlayer.togglePlayPause(context) },
-                onNext = { NanaMusicPlayer.next(context) },
-                onPrevious = { NanaMusicPlayer.previous(context) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            // Close affordance, top-right over the bar.
-            Surface(
-                onClick = onClose,
-                shape = RoundedCornerShape(999.dp),
-                color = PanelAlt,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 6.dp, y = (-10).dp)
-                    .size(28.dp),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "×",
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
  * Slim vertical quick-access status bar shown during active streams, combining
  * keyboard, touch/gamepad, screenshot and recording actions in one compact
  * container. The user can drag it anywhere on screen (position persists in
@@ -8665,14 +8499,12 @@ private fun QuickAccessFab(
     touchControlsEnabled: Boolean,
     keyboardOpen: Boolean,
     isRecording: Boolean,
-    musicMiniPlayerOpen: Boolean,
     browserOpen: Boolean,
     onFabPositionChange: (x: Float, y: Float) -> Unit,
     onToggleKeyboard: () -> Unit,
     onToggleTouchControls: () -> Unit,
     onTakeScreenshot: () -> Unit,
     onToggleRecording: () -> Unit,
-    onToggleMusic: () -> Unit,
     onToggleBrowser: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -8765,14 +8597,6 @@ private fun QuickAccessFab(
                             activeTint = Color(0xFFB3261E),
                             size = actionSize,
                             onClick = onToggleRecording,
-                        )
-                        // NanaPlay 1.0.25: local music mini player toggle.
-                        QuickBarAction(
-                            icon = Icons.Filled.MusicNote,
-                            contentDescription = "Toggle music player",
-                            active = musicMiniPlayerOpen,
-                            size = actionSize,
-                            onClick = onToggleMusic,
                         )
                         // NanaPlay 1.0.26: floating browser toggle.
                         QuickBarAction(
@@ -10453,8 +10277,6 @@ private const val PASSTHROUGH_ID_PANEL = "controls-panel"
 private const val PASSTHROUGH_ID_KEYBOARD = "keyboard-bar"
 private const val PASSTHROUGH_ID_EXIT = "exit-confirmation"
 private const val PASSTHROUGH_ID_QUICK_FAB = "quick-access-fab"
-// NanaPlay 1.0.25: in-stream music mini player.
-private const val PASSTHROUGH_ID_MUSIC_MINI = "music-mini-player"
 
 @Composable
 private fun StreamPanelHeader(

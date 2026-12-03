@@ -44,7 +44,6 @@ import java.util.Locale
 enum class AppPage {
     Home,
     Library,
-    Music,
     Settings,
     Stream,
 }
@@ -875,14 +874,6 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         appendLine(remoteIceLog)
                         appendLine()
                     }
-                    // Instrumentasi hunt musik berhenti sendiri: marker lifecycle service
-                    // persisten, bisa dikorelasikan dengan process exit history di bawah.
-                    val musicLifecycleLog = NanaMusicPlayer.readLifecycleLog(getApplication())
-                    if (musicLifecycleLog.isNotBlank()) {
-                        appendLine("---- music service lifecycle ----")
-                        appendLine(musicLifecycleLog.trimEnd())
-                        appendLine()
-                    }
                     appendLine("---- process exit history ----")
                     appendLine("availability=${exitHistory.availability} records=${exitHistory.records.size}")
                     for (record in exitHistory.records) {
@@ -1457,11 +1448,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     /** 1.0.49: toggle Control Center button visibility. */
     fun toggleControlCenterHidden(key: String) {
         val current = state.value.settings
-        // F-13: normalize with defaults so users upgrading from older versions
-        // (whose stored order lacks newer keys like "music") get correct counts.
-        val defaults = listOf("home", "library", "music", "settings")
-        val order = (current.controlCenterOrder + defaults).distinct().toMutableList()
-        val hidden = current.controlCenterHidden.toMutableSet()
+        val defaults = listOf("home", "library", "settings")
+        val order = (current.controlCenterOrder.filter { it in defaults } + defaults).distinct().toMutableList()
+        val hidden = current.controlCenterHidden.filter { it in defaults }.toMutableSet()
         if (key in hidden) hidden.remove(key) else hidden.add(key)
         // Keep at least one visible
         val visibleCount = order.count { it !in hidden }
@@ -1473,9 +1462,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     /** 1.0.49: move Control Center button up/down in order. */
     fun moveControlCenterButton(key: String, direction: Int) {
         val current = state.value.settings
-        // F-13: normalize with defaults (see toggleControlCenterHidden).
-        val defaults = listOf("home", "library", "music", "settings")
-        val order = (current.controlCenterOrder + defaults).distinct().toMutableList()
+        val defaults = listOf("home", "library", "settings")
+        val order = (current.controlCenterOrder.filter { it in defaults } + defaults).distinct().toMutableList()
         val idx = order.indexOf(key)
         val newIdx = (idx + direction).coerceIn(0, order.size - 1)
         if (idx >= 0 && newIdx != idx) {
@@ -3624,14 +3612,6 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             appendLine("codec.native=${codecReport?.nativeRuntimeSummary.orEmpty()} lowPower=${codecReport?.lowPowerGpuProfile} constrained=${codecReport?.constrainedRuntimeProfile} tv=${codecReport?.androidTvProfile}")
             appendLine("device.runtime=${AndroidRuntimeDiagnostics.snapshot(getApplication()).debugSummary()}")
             appendLine("stream.runtime.latest=${latestStreamRuntimeStats?.debugSummary(System.currentTimeMillis()) ?: "empty"}")
-            // 1.0.38: include the most recent music-player crash (if any) so a
-            // Share-diagnostics export right after a crash carries the cause.
-            appendLine("music.lastCrash=${runCatching { NanaMusicPlayer.lastCrashSummary() }.getOrNull() ?: "none"}")
-            val musicEvents = runCatching { NanaMusicPlayer.getPlaybackHistory() }.getOrDefault(emptyList())
-            appendLine("music.events.count=${musicEvents.size}")
-            musicEvents.forEachIndexed { index, event ->
-                appendLine("music.event.${index + 1}=$event")
-            }
             codecReport?.capabilities?.forEach { cap ->
                 appendLine("codec.${cap.codec}: decoder=${cap.decoderName ?: "none"} hardware=${cap.hardwareDecoder} nativeAvailable=${cap.nativeDecoderAvailable ?: "unknown"} webRtc=${cap.webRtcDecoderName ?: "none"} webRtcAvailable=${cap.webRtcDecoderAvailable ?: "unknown"} webRtcHardware=${cap.webRtcHardwareDecoderAvailable ?: "unknown"} encoder=${cap.encoderName ?: "none"}")
             }

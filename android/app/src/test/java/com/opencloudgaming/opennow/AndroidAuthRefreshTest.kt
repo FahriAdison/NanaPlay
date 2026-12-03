@@ -152,6 +152,45 @@ class AndroidAuthRefreshTest {
         assertSame(cancellation, thrown)
     }
 
+    @Test
+    fun catalog401RetriesOnceWithRefreshedTokenForSameAccount() = runTest {
+        val initial = session("stale-token")
+        val refreshed = session("fresh-token")
+        var refreshCalls = 0
+        val seenTokens = mutableListOf<String>()
+
+        val result = retryGfnCatalogUnauthorized(
+            session = initial,
+            refresh = {
+                refreshCalls += 1
+                refreshed
+            },
+        ) { token ->
+            seenTokens += token
+            if (token == "client-stale-token" || token == "id-token") {
+                throw GfnGraphQlUnauthorizedException("401")
+            }
+            "ok:$token"
+        }
+
+        assertEquals(1, refreshCalls)
+        assertTrue(result == "ok:client-fresh-token" || result == "ok:id-token")
+    }
+
+    @Test
+    fun catalog401StopsWhenRefreshReturnsUnchangedToken() = runTest {
+        val initial = session("stale-token")
+        val failure = GfnGraphQlUnauthorizedException("401")
+
+        val thrown = runCatching {
+            retryGfnCatalogUnauthorized(initial, refresh = { initial }) {
+                throw failure
+            }
+        }.exceptionOrNull()
+
+        assertSame(failure, thrown)
+    }
+
     private fun session(accessToken: String): AuthSession = AuthSession(
         provider = LoginProvider(
             idpId = "test-idp",

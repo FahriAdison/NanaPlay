@@ -710,6 +710,7 @@ export function App(): JSX.Element {
       sessionId: activeSession.sessionId,
       signalingServer: activeSession.signalingServer,
       signalingUrl: activeSession.signalingUrl,
+      reconnect: activeSession.signalingReconnect === true,
       nativeStreamer: buildNativeStreamerSessionContext(activeSession, streamSettings),
     };
   }, [buildCurrentStreamSettings]);

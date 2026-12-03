@@ -269,6 +269,7 @@ export class SignalingCoordinator {
       payload.signalingServer,
       payload.sessionId,
       payload.signalingUrl,
+      payload.reconnect === true,
     );
     this.signalingClientKey = nextKey;
     this.signalingClient.onEvent((event) => this.routeSignalingEvent(event));

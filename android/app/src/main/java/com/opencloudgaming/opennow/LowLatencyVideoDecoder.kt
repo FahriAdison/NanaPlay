@@ -8,12 +8,35 @@ import android.view.Surface
 import org.webrtc.EncodedImage
 import org.webrtc.VideoCodecStatus
 import org.webrtc.VideoDecoder
+import org.webrtc.VideoFrame
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.Locale
+
+private const val ALLWINNER_HEVC_DECODER = "OMX.allwinner.video.decoder.hevc"
+private const val HD_WIDTH = 1280
+private const val HD_HEIGHT = 720
+private const val ALLWINNER_PADDED_HD_HEIGHT = 736
+
+internal fun allwinnerHevcNeeds720pCrop(
+    width: Int?,
+    height: Int?,
+    sliceHeight: Int?,
+    cropLeft: Int?,
+    cropTop: Int?,
+    cropRight: Int?,
+    cropBottom: Int?,
+): Boolean =
+    width == HD_WIDTH &&
+        height == ALLWINNER_PADDED_HD_HEIGHT &&
+        sliceHeight == height &&
+        cropLeft == 0 &&
+        cropTop == 0 &&
+        cropRight == HD_WIDTH - 1 &&
+        cropBottom == height - 1
 
 class LowLatencyVideoDecoder(
     private val delegate: VideoDecoder,
@@ -22,6 +45,11 @@ class LowLatencyVideoDecoder(
 ) : VideoDecoder {
 
     @Volatile private var patched = false
+    private val allwinnerHevc = runCatching {
+        delegate.implementationName.equals(ALLWINNER_HEVC_DECODER, ignoreCase = true)
+    }.getOrDefault(false)
+    @Volatile private var allwinnerConfiguredFor720p = false
+    @Volatile private var allwinnerOutputIsPadded = false
 
     override fun initDecode(settings: VideoDecoder.Settings?, decodeCallback: VideoDecoder.Callback?): VideoCodecStatus {
         NativeInputDiagnostics.add(
@@ -29,7 +57,32 @@ class LowLatencyVideoDecoder(
                 "requestedFps=$requestedFps lowLatency=$lowLatencyEnabled",
         )
         patchMediaCodecWrapperFactory()
-        return delegate.initDecode(settings, decodeCallback)
+        val callback = if (allwinnerHevc && decodeCallback != null) {
+            VideoDecoder.Callback { frame, decodeTimeMs, qp ->
+                val buffer = frame.buffer
+                if (allwinnerOutputIsPadded &&
+                    buffer is VideoFrame.TextureBuffer &&
+                    buffer.width == HD_WIDTH &&
+                    buffer.height == ALLWINNER_PADDED_HD_HEIGHT
+                ) {
+                    val visible = VideoFrame(
+                        buffer.cropAndScale(0, 0, HD_WIDTH, HD_HEIGHT, HD_WIDTH, HD_HEIGHT),
+                        frame.rotation,
+                        frame.timestampNs,
+                    )
+                    try {
+                        decodeCallback.onDecodedFrame(visible, decodeTimeMs, qp)
+                    } finally {
+                        visible.release()
+                    }
+                } else {
+                    decodeCallback.onDecodedFrame(frame, decodeTimeMs, qp)
+                }
+            }
+        } else {
+            decodeCallback
+        }
+        return delegate.initDecode(settings, callback)
     }
 
     override fun release(): VideoCodecStatus {
@@ -80,6 +133,27 @@ class LowLatencyVideoDecoder(
                     delegateFactory = originalFactory,
                     requestedFps = requestedFps,
                     lowLatencyEnabled = lowLatencyEnabled,
+                    onConfigureFormat = { format ->
+                        if (allwinnerHevc) {
+                            allwinnerOutputIsPadded = false
+                            allwinnerConfiguredFor720p = format.intOrNull(MediaFormat.KEY_WIDTH) == HD_WIDTH &&
+                                format.intOrNull(MediaFormat.KEY_HEIGHT) == HD_HEIGHT
+                        }
+                    },
+                    onOutputFormat = { format ->
+                        if (allwinnerHevc) {
+                            // Allwinner HEVC reports the 736px aligned slice as the visible 720p image.
+                            allwinnerOutputIsPadded = allwinnerConfiguredFor720p && allwinnerHevcNeeds720pCrop(
+                                width = format.intOrNull(MediaFormat.KEY_WIDTH),
+                                height = format.intOrNull(MediaFormat.KEY_HEIGHT),
+                                sliceHeight = format.intOrNull("slice-height"),
+                                cropLeft = format.intOrNull("crop-left"),
+                                cropTop = format.intOrNull("crop-top"),
+                                cropRight = format.intOrNull("crop-right"),
+                                cropBottom = format.intOrNull("crop-bottom"),
+                            )
+                        }
+                    },
                 )
             )
             factoryField.set(delegate, proxyFactory)
@@ -115,6 +189,8 @@ class LowLatencyVideoDecoder(
         private val delegateFactory: Any,
         private val requestedFps: Int,
         private val lowLatencyEnabled: Boolean,
+        private val onConfigureFormat: (MediaFormat) -> Unit,
+        private val onOutputFormat: (MediaFormat) -> Unit,
     ) : InvocationHandler {
         override fun invoke(proxy: Any?, method: Method, args: Array<out Any>?): Any? {
             val originalCodecName = if ("createByCodecName" == method.name && args != null && args.isNotEmpty() && args[0] is String) {
@@ -187,6 +263,8 @@ class LowLatencyVideoDecoder(
                     lowLatencyEnabled = lowLatencyEnabled,
                     configureMethod = configureMethod,
                     startMethod = startMethod,
+                    onConfigureFormat = onConfigureFormat,
+                    onOutputFormat = onOutputFormat,
                 )
             )
         }
@@ -199,15 +277,16 @@ class LowLatencyVideoDecoder(
         private val lowLatencyEnabled: Boolean,
         private val configureMethod: Method?,
         private val startMethod: Method?,
+        private val onConfigureFormat: (MediaFormat) -> Unit,
+        private val onOutputFormat: (MediaFormat) -> Unit,
     ) : InvocationHandler {
         override fun invoke(proxy: Any?, method: Method, args: Array<out Any>?): Any? {
-            // Only configure/start are ever intercepted; everything else is a
-            // straight forward. Identity match against the pre-resolved
-            // interface methods (name match as fallback).
+            // Only configure/start/getOutputFormat are intercepted; everything else is forwarded.
             if (isTargetMethod(method, configureMethod, "configure") &&
                 args != null && args.isNotEmpty() && args[0] is MediaFormat
             ) {
                 val format = args[0] as MediaFormat
+                onConfigureFormat(format)
                 NativeInputDiagnostics.add(
                     "MediaCodecVideoDecoder: configure codec=$codecName requestedFps=$requestedFps " +
                         "lowLatency=$lowLatencyEnabled before=$format",
@@ -221,6 +300,9 @@ class LowLatencyVideoDecoder(
                 NativeInputDiagnostics.add("LowLatencyVideoDecoder: Intercepted start() for codec=$codecName")
                 applyLowLatencyParameters(delegateCodec, codecName)
             }
+            if (method.name == "getOutputFormat" && result is MediaFormat) {
+                onOutputFormat(result)
+            }
             return result
         }
 
@@ -229,6 +311,9 @@ class LowLatencyVideoDecoder(
     }
 
     companion object {
+        private fun MediaFormat.intOrNull(key: String): Int? =
+            if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
+
         private const val TAG = "LowLatencyDecoder"
 
         /**

@@ -1,12 +1,24 @@
 package com.opencloudgaming.opennow
 
+internal const val SESSION_TRANSPORT_NOT_ENABLED_MESSAGE =
+    "Set WebRTC compatibility mode to On to return to this game, or end it here."
+internal const val ACTIVE_SESSION_STOP_FAILED_MESSAGE =
+    "The previous game hasn't closed. Try again in a moment. We won't start another game until it has ended."
+
 private val CloudMatchStatus81Regex = Regex("""\bCloudMatch returned status\s+81\b""", RegexOption.IGNORE_CASE)
 private val LaunchErrorWhitespaceRegex = Regex("""\s+""")
 /** Word-boundary match so "dispatched"/"dispatch" never trigger the patch message. */
 private val PatchWordRegex = Regex("""\bpatch(?:ing|ed|es)?\b""", RegexOption.IGNORE_CASE)
 private val MaintenanceWordRegex = Regex("""\bmaintenance\b""", RegexOption.IGNORE_CASE)
 
+internal fun Throwable.isSessionTransportNotEnabledError(): Boolean =
+    (this as? CloudMatchRequestStatusException)
+        ?.unifiedErrorCode
+        ?.equals("session_transport_not_enabled", ignoreCase = true) == true ||
+        message?.contains("session_transport_not_enabled", ignoreCase = true) == true
+
 internal fun normalizeLaunchErrorMessage(error: Throwable, gameTitle: String? = null): String {
+    if (error.isSessionTransportNotEnabledError()) return SESSION_TRANSPORT_NOT_ENABLED_MESSAGE
     val text = error.message ?: return "Launch failed"
     return when {
         isFreeTierEntitlementError(text) ->

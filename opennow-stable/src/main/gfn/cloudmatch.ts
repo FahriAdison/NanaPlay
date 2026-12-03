@@ -1537,6 +1537,7 @@ export async function claimSession(input: SessionClaimRequest): Promise<SessionI
         finalizedStreamingFeatures,
         clientId,
         deviceId,
+        signalingReconnect: input.recoveryMode === true,
       };
     }
 

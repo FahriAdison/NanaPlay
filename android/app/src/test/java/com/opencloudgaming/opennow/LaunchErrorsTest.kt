@@ -47,4 +47,17 @@ class LaunchErrorsTest {
             normalizeLaunchErrorMessage(error, "Subnautica 2"),
         )
     }
+
+    @Test
+    fun sessionTransportNotEnabledSuggestsCompatibilityModeOrStopping() {
+        val fromUnifiedCode = CloudMatchRequestStatusException(
+            statusCode = 2,
+            statusDescription = "Transport is disabled",
+            unifiedErrorCode = "session_transport_not_enabled",
+        )
+        val fromMessage = IllegalStateException("CloudMatch claim failed: session_transport_not_enabled")
+
+        assertEquals(SESSION_TRANSPORT_NOT_ENABLED_MESSAGE, normalizeLaunchErrorMessage(fromUnifiedCode))
+        assertEquals(SESSION_TRANSPORT_NOT_ENABLED_MESSAGE, normalizeLaunchErrorMessage(fromMessage))
+    }
 }

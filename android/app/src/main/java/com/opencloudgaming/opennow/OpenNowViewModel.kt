@@ -1349,12 +1349,14 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             _state.update { it.copy(loadingGames = true) }
             runCatching {
                 withContext(Dispatchers.IO) {
-                    catalogRepository.browseCatalog(
-                        token = auth.tokens.idToken ?: auth.tokens.accessToken,
-                        providerStreamingBaseUrl = baseUrl,
-                        searchQuery = trimmed,
-                        maxPages = 1,
-                    )
+                    withGfnCatalogAuth(auth) { token ->
+                        catalogRepository.browseCatalog(
+                            token = token,
+                            providerStreamingBaseUrl = baseUrl,
+                            searchQuery = trimmed,
+                            maxPages = 1,
+                        )
+                    }
                 }
             }.onSuccess { result ->
                 if (state.value.catalogSearch.trim() != trimmed) {
@@ -2472,14 +2474,80 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             recordDebugEvent("queue", "Ignored replace active session request while another launch is active")
             return
         }
-        val pending = pendingActiveSessionLaunch ?: run {
-            recordDebugEvent("queue", "Replace active session ignored without pending launch")
+        val pending = pendingActiveSessionLaunch
+        if (pending == null) {
+            val active = state.value.activeSessionDecision?.activeSession ?: state.value.activeSession ?: run {
+                recordDebugEvent("queue", "Replace active session ignored without pending launch or active session")
+                return
+            }
+            val decisionTitle = state.value.activeSessionDecision?.requestedGameTitle
+                ?: gameForActiveSession(active)?.title
+                ?: state.value.streamGame?.title
+                ?: "App ${active.appId}"
+            val settings = effectiveStreamSettings()
+            val returnPage = state.value.page.takeUnless { it == AppPage.Stream } ?: state.value.streamReturnPage ?: AppPage.Home
+            recordDebugEvent("queue", "Ending active conflict session without pending launch ${active.debugSummary()}")
+            launchJob = viewModelScope.launch {
+                val auth = state.value.authSession ?: run {
+                    recordDebugEvent("queue", "End active session ignored without an auth session")
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        streamStatus = "queue",
+                        launchPhase = "Ending active session",
+                        activeSessionDecision = null,
+                        error = null,
+                    )
+                }
+                runCatching {
+                    val token = launchAuthToken(auth)
+                    sessionRepository.stopActiveSession(
+                        token,
+                        active,
+                        settings,
+                        appLaunchMode = currentAppLaunchMode(gameForActiveSession(active) ?: state.value.streamGame),
+                    )
+                }.onSuccess {
+                    sessionTimerAnchorStore.clear(active.sessionId)
+                    recordDebugEvent("queue", "Ended standalone active session ${active.shortDebugId()}")
+                    _state.update {
+                        it.copy(
+                            activeSession = null,
+                            activeSessionDecision = null,
+                            streamStatus = "idle",
+                            streamSession = null,
+                            activeStreamSettings = null,
+                            streamReturnPage = null,
+                            launchPhase = "",
+                            page = returnPage,
+                        )
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) return@onFailure
+                    recordDebugEvent("queue", "Failed to end active session ${active.shortDebugId()} error=${error.debugMessage()}")
+                    _state.update {
+                        it.copy(
+                            error = ACTIVE_SESSION_STOP_FAILED_MESSAGE,
+                            streamStatus = "idle",
+                            streamSession = null,
+                            activeStreamSettings = null,
+                            streamReturnPage = null,
+                            launchPhase = "",
+                            activeSession = active,
+                            activeSessionDecision = ActiveSessionDecision(active, decisionTitle),
+                            page = returnPage,
+                        )
+                    }
+                }
+            }
             return
         }
         pendingActiveSessionLaunch = null
         recordDebugEvent("queue", "Replace active session requested active=${pending.activeSession.debugSummary()} game=${pending.game.title}")
         launchJob = viewModelScope.launch {
             val auth = state.value.authSession ?: run {
+                pendingActiveSessionLaunch = pending
                 recordDebugEvent("queue", "Replace active session ignored without an auth session")
                 return@launch
             }
@@ -2513,12 +2581,31 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             var launchSession: SessionInfo? = null
             runCatching {
                 val token = launchAuthToken(auth)
-                runCatching { sessionRepository.stopActiveSession(token, pending.activeSession, pending.settings, appLaunchMode = currentAppLaunchMode(pending.game)) }
-                    .onSuccess {
-                        sessionTimerAnchorStore.clear(pending.activeSession.sessionId)
-                        recordDebugEvent("queue", "Stopped active session before new launch ${pending.activeSession.shortDebugId()}")
+                try {
+                    sessionRepository.stopActiveSession(token, pending.activeSession, pending.settings, appLaunchMode = currentAppLaunchMode(pending.game))
+                    sessionTimerAnchorStore.clear(pending.activeSession.sessionId)
+                    recordDebugEvent("queue", "Stopped active session before new launch ${pending.activeSession.shortDebugId()}")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    recordDebugEvent("queue", "Failed to stop active session before new launch ${pending.activeSession.shortDebugId()} error=${error.debugMessage()}")
+                    pendingActiveSessionLaunch = pending
+                    _state.update {
+                        it.copy(
+                            error = ACTIVE_SESSION_STOP_FAILED_MESSAGE,
+                            streamStatus = "idle",
+                            streamSession = null,
+                            activeStreamSettings = null,
+                            streamReturnPage = null,
+                            launchPhase = "",
+                            streamLaunchMinimized = false,
+                            activeSession = pending.activeSession,
+                            activeSessionDecision = ActiveSessionDecision(pending.activeSession, pending.game.title),
+                            page = pending.returnPage,
+                        )
                     }
-                    .onFailure { error -> recordDebugEvent("queue", "Failed to stop active session before new launch ${pending.activeSession.shortDebugId()} error=${error.debugMessage()}") }
+                    return@launch
+                }
                 _state.update { it.copy(activeSession = null, launchPhase = "Creating session") }
                 val created = createSessionWithRetry(
                     token = token,
@@ -2608,11 +2695,13 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             var resumeSession: SessionInfo? = null
+            var resolvedActive: ActiveSessionInfo? = cachedActive
             runCatching {
                 val token = launchAuthToken(auth)
                 val active = cachedActive ?: sessionRepository.getActiveSessions(token, baseUrl, settings, appLaunchMode = currentAppLaunchMode(state.value.streamGame))
                     .let { activeSessionLaunchConflict(it, launchAppId = null, settings = settings) }
                     ?: error("No active cloud session was found. Start a game to create a new one.")
+                resolvedActive = active
                 val resumeSettings = resumeSettingsForActiveSession(active, settings)
                 prepareSessionReport(
                     gameTitle = gameForActiveSession(active)?.title.orEmpty(),
@@ -2649,6 +2738,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 ) return@onFailure
                 recordDebugEvent("queue", "Resume failed error=${error.debugMessage()}")
                 val returnPage = state.value.streamReturnPage ?: AppPage.Home
+                val keepConflictDecision = error.isSessionTransportNotEnabledError() && resolvedActive != null
                 _state.update {
                     it.copy(
                         error = normalizeLaunchError(error, state.value.streamGame?.title),
@@ -2662,7 +2752,16 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         queueAdActiveId = null,
                         pendingStoreChoiceGame = null,
                         pendingPrintedWasteGame = null,
-                        activeSessionDecision = null,
+                        activeSessionDecision = if (keepConflictDecision) {
+                            ActiveSessionDecision(
+                                activeSession = resolvedActive!!,
+                                requestedGameTitle = state.value.streamGame?.title
+                                    ?: gameForActiveSession(resolvedActive!!)?.title
+                                    ?: "App ${resolvedActive!!.appId}",
+                            )
+                        } else {
+                            null
+                        },
                         page = returnPage,
                     )
                 }
@@ -2719,6 +2818,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 if (error is CancellationException) return@onFailure
                 if (handleQueueAbandonedFailure(error, state.value.streamSession, resumeSettings)) return@onFailure
                 recordDebugEvent("queue", "Pending resume failed error=${error.debugMessage()}")
+                val keepConflictDecision = error.isSessionTransportNotEnabledError()
+                if (keepConflictDecision) {
+                    pendingActiveSessionLaunch = pending
+                }
                 _state.update {
                     it.copy(
                         error = normalizeLaunchError(error, pending.game.title),
@@ -2726,7 +2829,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         streamSession = null,
                         activeStreamSettings = null,
                         streamReturnPage = null,
-                        activeSessionDecision = null,
+                        activeSessionDecision = if (keepConflictDecision) {
+                            ActiveSessionDecision(pending.activeSession, pending.game.title)
+                        } else {
+                            null
+                        },
                         launchPhase = "",
                         streamLaunchMinimized = false,
                         queuePosition = null,
@@ -3625,13 +3732,12 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     subscriptionRepository.fetchSubscription(token, session.user.userId, vpcId)
                 }.getOrNull()
             }
-            val enrichedSession = persistSubscriptionTier(session, sub)
+            persistSubscriptionTier(session, sub)
             _state.update { current ->
                 current.copy(
-                    authSession = current.authSession
-                        ?.takeIf { it.user.userId == enrichedSession.user.userId }
-                        ?.let { enrichedSession }
-                        ?: current.authSession,
+                    authSession = current.authSession?.let { active ->
+                        if (active.isSameAuthAccount(session)) active.withSubscriptionTier(sub) else active
+                    },
                     savedAccounts = savedAccountsSnapshot(),
                     subscriptionInfo = sub,
                 )
@@ -3657,15 +3763,17 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 coroutineScope {
                     val includeSupplementalPublicVariants = !androidTvProfile
                     val catalogDeferred = async(Dispatchers.IO) {
-                        catalogRepository.browseCatalog(
-                            token = token,
-                            providerStreamingBaseUrl = baseUrl,
-                            searchQuery = initialCatalogSearch,
-                            sortId = initialCatalogSortId,
-                            filterIds = initialCatalogFilterIds,
-                            maxPages = if (androidTvProfile) TV_INITIAL_CATALOG_PAGE_COUNT else 3,
-                            includeSupplementalPublicVariants = includeSupplementalPublicVariants,
-                        ).also { catalog ->
+                        withGfnCatalogAuth(session) { catalogToken ->
+                            catalogRepository.browseCatalog(
+                                token = catalogToken,
+                                providerStreamingBaseUrl = baseUrl,
+                                searchQuery = initialCatalogSearch,
+                                sortId = initialCatalogSortId,
+                                filterIds = initialCatalogFilterIds,
+                                maxPages = if (androidTvProfile) TV_INITIAL_CATALOG_PAGE_COUNT else 3,
+                                includeSupplementalPublicVariants = includeSupplementalPublicVariants,
+                            )
+                        }.also { catalog ->
                             _state.update { current ->
                                 if (
                                     current.authSession?.user?.userId == session.user.userId &&
@@ -3690,21 +3798,23 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         null
                     } else {
                         async(Dispatchers.IO) {
-                            catalogRepository.fetchMainGames(token, baseUrl, includeSupplementalPublicVariants)
-                                .also { main ->
-                                    _state.update { current ->
-                                        if (current.authSession?.user?.userId == session.user.userId) {
-                                            current.copy(games = main)
-                                        } else {
-                                            current
-                                        }
+                            withGfnCatalogAuth(session) { catalogToken ->
+                                catalogRepository.fetchMainGames(catalogToken, baseUrl, includeSupplementalPublicVariants)
+                            }.also { main ->
+                                _state.update { current ->
+                                    if (current.authSession?.user?.userId == session.user.userId) {
+                                        current.copy(games = main)
+                                    } else {
+                                        current
                                     }
                                 }
+                            }
                         }
                     }
                     val libraryDeferred = async(Dispatchers.IO) {
-                        catalogRepository.fetchLibraryGames(token, baseUrl, includeSupplementalPublicVariants)
-                            .also { library ->
+                        withGfnCatalogAuth(session) { catalogToken ->
+                            catalogRepository.fetchLibraryGames(catalogToken, baseUrl, includeSupplementalPublicVariants)
+                        }.also { library ->
                                 _state.update { current ->
                                     if (current.authSession?.user?.userId == session.user.userId) {
                                         current.copy(libraryGames = library)
@@ -3798,15 +3908,17 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             }
             runCatching {
                 withContext(Dispatchers.IO) {
-                    catalogRepository.browseCatalog(
-                        token = auth.tokens.idToken ?: auth.tokens.accessToken,
-                        providerStreamingBaseUrl = baseUrl,
-                        searchQuery = searchQuery,
-                        sortId = sortId,
-                        filterIds = filterIds,
-                        maxPages = if (androidTvProfile) TV_INITIAL_CATALOG_PAGE_COUNT else 3,
-                        includeSupplementalPublicVariants = !androidTvProfile,
-                    )
+                    withGfnCatalogAuth(auth) { token ->
+                        catalogRepository.browseCatalog(
+                            token = token,
+                            providerStreamingBaseUrl = baseUrl,
+                            searchQuery = searchQuery,
+                            sortId = sortId,
+                            filterIds = filterIds,
+                            maxPages = if (androidTvProfile) TV_INITIAL_CATALOG_PAGE_COUNT else 3,
+                            includeSupplementalPublicVariants = !androidTvProfile,
+                        )
+                    }
                 }
             }.onSuccess { result ->
                 val mergedLibrary = withContext(Dispatchers.Default) {
@@ -4749,10 +4861,47 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         return if (user.membershipTier == tier) this else copy(user = user.copy(membershipTier = tier))
     }
 
-    private fun persistSubscriptionTier(session: AuthSession, subscription: SubscriptionInfo?): AuthSession {
-        val enriched = session.withSubscriptionTier(subscription)
-        if (enriched != session) authStore.upsertSession(enriched)
-        return enriched
+    private suspend fun <T> withGfnCatalogAuth(
+        session: AuthSession,
+        request: suspend (String) -> T,
+    ): T {
+        val current = state.value.authSession?.takeIf { it.isSameAuthAccount(session) }
+            ?: throw CancellationException("The signed-in account changed")
+        return retryGfnCatalogUnauthorized(
+            session = current,
+            refresh = { rejected ->
+                val refreshed = try {
+                    authRepository.restore(removeExpiredSessionOnFailure = false, rejectedSession = rejected)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    recordDebugEvent("auth", "Catalog sign-in refresh failed error=${error.debugMessage()}")
+                    throw error
+                }
+                if (refreshed != null) {
+                    _state.update { currentState ->
+                        val active = authStore.activeSession()
+                        if (currentState.authSession.isSameAuthAccount(rejected) && active.isSameAuthAccount(rejected)) {
+                            currentState.copy(authSession = active, savedAccounts = savedAccountsSnapshot())
+                        } else {
+                            currentState
+                        }
+                    }
+                }
+                val active = authStore.activeSession()
+                if (!state.value.authSession.isSameAuthAccount(rejected) || !active.isSameAuthAccount(rejected)) {
+                    throw CancellationException("The signed-in account changed")
+                }
+                active.takeIf { refreshed != null }
+            },
+            request = request,
+        )
+    }
+
+    private fun persistSubscriptionTier(session: AuthSession, subscription: SubscriptionInfo?) {
+        val saved = authStore.activeSession()?.takeIf { it.isSameAuthAccount(session) } ?: return
+        val enriched = saved.withSubscriptionTier(subscription)
+        if (enriched != saved) authStore.updateSessionIfUnchanged(saved, enriched)
     }
 
     private fun savedAccountsSnapshot(): List<SavedAccount> =

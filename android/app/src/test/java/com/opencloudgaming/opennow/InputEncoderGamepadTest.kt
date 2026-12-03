@@ -360,6 +360,14 @@ class InputEncoderGamepadTest {
     }
 
     @Test
+    fun gamepadKeepaliveSuppressedWhileIdleInTouchMouseMode() {
+        assertFalse(shouldSendGamepadKeepalive(hasControllerState = false, hasActiveControllerInput = false, touchMouseEnabled = false))
+        assertTrue(shouldSendGamepadKeepalive(hasControllerState = true, hasActiveControllerInput = false, touchMouseEnabled = false))
+        assertFalse(shouldSendGamepadKeepalive(hasControllerState = true, hasActiveControllerInput = false, touchMouseEnabled = true))
+        assertTrue(shouldSendGamepadKeepalive(hasControllerState = true, hasActiveControllerInput = true, touchMouseEnabled = true))
+    }
+
+    @Test
     fun mapsRightStickDeflectionToScrollNotches() {
         // Deadzone behavior
         assertEquals(Pair(0, 0f), AndroidControllerMouseAssist.scrollNotches(0.05f, 30, 0f))

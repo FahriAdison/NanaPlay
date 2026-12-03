@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -5425,7 +5426,7 @@ class NativeStreamClient(
                     // microphone sender remains valid through transport teardown.
                     val transceivers = pc.transceivers
                     applyVideoCodecPreferences(transceivers)
-                    attachMicrophoneTrack(pc, transceivers)
+                    attachMicrophoneTrack(preferred, transceivers)
                     pc.createAnswer(
                         object : SimpleSdpObserver() {
                             override fun onCreateSuccess(description: SessionDescription?) {
@@ -5533,7 +5534,7 @@ class NativeStreamClient(
 
     @Synchronized
     private fun attachMicrophoneTrack(
-        pc: PeerConnection,
+        offer: String,
         transceivers: List<RtpTransceiver>,
     ) {
         val permissionGranted = ContextCompat.checkSelfPermission(
@@ -5548,6 +5549,28 @@ class NativeStreamClient(
         }
 
         releaseMicrophoneTrack()
+        val mid = SdpTools.microphoneUplinkMid(offer)
+        val transceiver = mid?.let { offeredMid ->
+            transceivers.firstOrNull { it.mid == offeredMid && it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+        }
+        if (transceiver == null) {
+            recordStreamDiagnostic("microphone not attached: no offered audio transceiver can receive microphone audio")
+            return
+        }
+
+        val canSend = when (transceiver.direction) {
+            RtpTransceiver.RtpTransceiverDirection.RECV_ONLY ->
+                transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+            RtpTransceiver.RtpTransceiverDirection.INACTIVE ->
+                transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+            RtpTransceiver.RtpTransceiverDirection.STOPPED -> false
+            else -> true
+        }
+        if (!canSend) {
+            recordStreamDiagnostic("microphone not attached: unable to enable sending on mid=$mid")
+            return
+        }
+
         val audioConstraints = MediaConstraints().apply {
             optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
             optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
@@ -5558,41 +5581,17 @@ class NativeStreamClient(
         val track = requireNotNull(factory).createAudioTrack(MICROPHONE_TRACK_ID, source)
         track.setEnabled(!microphoneMuted)
 
-        val audioTransceivers = transceivers.filter {
-            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO ||
-                it.receiver?.track()?.kind() == MediaStreamTrack.AUDIO_TRACK_KIND
-        }
-        val transceiver = audioTransceivers.firstOrNull { it.mid == GFN_MICROPHONE_MID }
-            ?: audioTransceivers.firstOrNull {
-                it.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY &&
-                    it.sender?.track() == null
-            }
-            ?: audioTransceivers.firstOrNull { it.sender?.track() == null }
-
-        val sender = if (transceiver != null) {
-            when (transceiver.direction) {
-                RtpTransceiver.RtpTransceiverDirection.RECV_ONLY ->
-                    transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                RtpTransceiver.RtpTransceiverDirection.INACTIVE ->
-                    transceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
-                else -> Unit
-            }
-            transceiver.sender.apply {
-                setStreams(listOf(MICROPHONE_STREAM_ID))
-            }.takeIf { sender ->
-                runCatching { sender.setTrack(track, false) }
-                    .onFailure { error ->
-                        if (error is IllegalStateException && isDisposedRtpSenderFailure(error)) {
-                            recordStreamDiagnostic("microphone sender was disposed during setTrack attachment")
-                        } else throw error
-                    }
-                    .getOrDefault(false)
-            }
-        } else {
-            pc.addTrack(track, listOf(MICROPHONE_STREAM_ID))
+        val sender = transceiver.sender
+        val attached = try {
+            sender.setStreams(listOf(MICROPHONE_STREAM_ID))
+            sender.setTrack(track, false)
+        } catch (error: IllegalStateException) {
+            if (!isDisposedRtpSenderFailure(error)) throw error
+            recordStreamDiagnostic("microphone sender was disposed during attachment")
+            false
         }
 
-        if (sender == null) {
+        if (!attached) {
             track.dispose()
             source.dispose()
             recordStreamDiagnostic("microphone sender attachment failed")
@@ -5603,7 +5602,7 @@ class NativeStreamClient(
         microphoneSender = sender
         audioDeviceModule.setMicrophoneMute(microphoneMuted)
         recordStreamDiagnostic(
-            "microphone track attached mid=${transceiver?.mid ?: "new"} direction=${transceiver?.direction?.name ?: "new"} muted=$microphoneMuted",
+            "microphone track attached mid=$mid direction=${transceiver.direction.name} muted=$microphoneMuted",
         )
     }
 
@@ -6192,19 +6191,37 @@ class NativeStreamClient(
     private fun startGamepadKeepalive() {
         gamepadKeepaliveJob?.cancel()
         gamepadKeepaliveJob = scope.launch {
-            var connectedScanCountdown = 0
-            primeConnectedGamepadState(reason = "keepalive start")
-            while (true) {
-                delay(100L)
-                connectedScanCountdown -= 1
-                if (connectedScanCountdown <= 0) {
-                    connectedScanCountdown = 10
-                    refreshConnectedPhysicalControllers()
+            val inputManager = appContext.getSystemService(Context.INPUT_SERVICE) as? InputManager
+            val listener = object : InputManager.InputDeviceListener {
+                override fun onInputDeviceAdded(deviceId: Int) = refreshConnectedPhysicalControllers()
+                override fun onInputDeviceRemoved(deviceId: Int) = refreshConnectedPhysicalControllers()
+                override fun onInputDeviceChanged(deviceId: Int) = refreshConnectedPhysicalControllers()
+            }
+            // Runs on Main so device changes and input dispatch share a thread.
+            inputManager?.registerInputDeviceListener(listener, Handler(Looper.getMainLooper()))
+            try {
+                var connectedScanCountdown = 0
+                primeConnectedGamepadState(reason = "keepalive start")
+                while (true) {
+                    delay(100L)
+                    connectedScanCountdown -= 1
+                    if (connectedScanCountdown <= 0) {
+                        connectedScanCountdown = 10
+                        refreshConnectedPhysicalControllers()
+                    }
+                    if (
+                        shouldSendGamepadKeepalive(
+                            hasControllerState = hasAnyControllerState(),
+                            hasActiveControllerInput = hasActiveControllerInput(),
+                            touchMouseEnabled = touchMouseEnabled,
+                        )
+                    ) {
+                        sendCurrentGamepadState()
+                    }
+                    updateHapticsAdvertisement()
                 }
-                if (hasAnyControllerState()) {
-                    sendCurrentGamepadState()
-                }
-                updateHapticsAdvertisement()
+            } finally {
+                inputManager?.unregisterInputDeviceListener(listener)
             }
         }
     }
@@ -6885,6 +6902,20 @@ class NativeStreamClient(
     private fun effectiveRightStickY(): Int =
         if (virtualRightStickActive) virtualRightStickY else if (controllerMouseAssistActive) 0 else lastRightStickY
 
+    private fun hasActiveControllerInput(): Boolean =
+        physicalButtons != 0 ||
+            physicalHatButtons != 0 ||
+            virtualButtons != 0 ||
+            steamMenuChordButtons != 0 ||
+            lastLeftTrigger != 0 ||
+            lastRightTrigger != 0 ||
+            virtualLeftTrigger != 0 ||
+            virtualRightTrigger != 0 ||
+            effectiveLeftStickX() != 0 ||
+            effectiveLeftStickY() != 0 ||
+            effectiveRightStickX() != 0 ||
+            effectiveRightStickY() != 0
+
     private fun hasAnyControllerState(): Boolean =
             KeymapMapper.active ||
             physicalControllerConnected ||
@@ -7251,6 +7282,8 @@ class NativeStreamClient(
     private fun controllerIdFor(event: MotionEvent): Int = controllerIdFor(event.deviceId)
 
     private fun controllerIdFor(deviceId: Int): Int {
+        // Device callbacks and keepalive reconcile slots; skip full device scan on established devices.
+        if (deviceId >= 0) controllerSlots[deviceId]?.let { return it }
         val assignment = AndroidControllerSlotRegistry.assign(
             controllerSlots = controllerSlots,
             deviceId = deviceId,
@@ -7569,6 +7602,30 @@ object SdpTools {
             if (left.size + right.size > 7) return false
             validGroup(parts[0]) && validGroup(parts[1])
         }
+    }
+
+    internal fun microphoneUplinkMid(offer: String): String? {
+        val sections = offer.split(Regex("(?m)(?=^m=)"))
+        val sessionDirection = mediaDirection(sections.first().lineSequence()) ?: "a=sendrecv"
+        val candidates = sections.drop(1).mapNotNull { section ->
+            val lines = section.lines()
+            if (!lines.first().startsWith("m=audio ")) return@mapNotNull null
+            val port = lines.first().substringAfter(" ").trimStart()
+                .substringBefore(" ").substringBefore("/").toIntOrNull()
+            if (port == null || (port == 0 && "a=bundle-only" !in lines)) return@mapNotNull null
+            val direction = mediaDirection(lines.asSequence()) ?: sessionDirection
+            if (direction != "a=recvonly" && direction != "a=sendrecv") return@mapNotNull null
+            val mid = lines.firstOrNull { it.startsWith("a=mid:") }?.substringAfter(":")?.trim()
+            if (mid.isNullOrEmpty()) return@mapNotNull null
+            mid to direction
+        }
+        return candidates.firstOrNull { (mid, _) -> mid == GFN_MICROPHONE_MID }?.first
+            ?: candidates.firstOrNull { (_, direction) -> direction == "a=recvonly" }?.first
+            ?: candidates.firstOrNull()?.first
+    }
+
+    private fun mediaDirection(lines: Sequence<String>): String? = lines.firstOrNull { line ->
+        line == "a=sendonly" || line == "a=recvonly" || line == "a=sendrecv" || line == "a=inactive"
     }
 
     fun fixServerIp(sdp: String, serverIp: String): String =
@@ -8575,6 +8632,12 @@ internal fun shouldRunControllerMouseLoop(
     controllerMouseAssistActive: Boolean,
     controllerMouseEmulationActive: Boolean,
 ): Boolean = controllerMouseAssistActive || controllerMouseEmulationActive
+
+internal fun shouldSendGamepadKeepalive(
+    hasControllerState: Boolean,
+    hasActiveControllerInput: Boolean,
+    touchMouseEnabled: Boolean,
+): Boolean = hasControllerState && (!touchMouseEnabled || hasActiveControllerInput)
 
 internal fun shouldCaptureMicrophone(
     mode: MicrophoneMode,

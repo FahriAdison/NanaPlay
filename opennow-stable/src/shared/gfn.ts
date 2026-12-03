@@ -808,6 +808,8 @@ export interface SessionInfo {
   finalizedStreamingFeatures?: StreamingFeatures;
   clientId?: string;
   deviceId?: string;
+  /** True when claimed by reconnect recovery — next signaling uses reconnect=1. */
+  signalingReconnect?: boolean;
 }
 
 /** Information about an active session from getActiveSessions */
@@ -842,6 +844,8 @@ export interface SignalingConnectRequest {
   signalingServer: string;
   signalingUrl?: string;
   nativeStreamer?: NativeStreamerSessionContext;
+  /** True when the preceding claim was a reconnect recovery — appends reconnect=1. */
+  reconnect?: boolean;
 }
 
 export interface IceCandidatePayload {

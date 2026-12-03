@@ -7405,6 +7405,27 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var videoTransportFallbackReason by remember { mutableStateOf<String?>(null) }
     var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     var controllerMouseEmulationEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.controllerMouseEmulation) }
+    val setControllerMouseEmulation: (Boolean) -> Unit = { enabled ->
+        controllerMouseEmulationEnabled = enabled
+        client.setControllerMouseEmulationActive(enabled)
+    }
+    // Restoring touch controls while mouse emulation is active must also hand controller input back to gamepad mode.
+    val toggleTouchGamepadControls = {
+        val restoringGamepad = controllerMouseEmulationEnabled
+        if (restoringGamepad) {
+            setControllerMouseEmulation(false)
+        }
+        val shouldEnable = if (restoringGamepad) true else !state.settings.androidTouch.enabled
+        if (physicalControllerConnected && shouldEnable) {
+            showTouchControlsWithPhysicalController = true
+        }
+        touchControlsForceShown = shouldEnable
+        if (state.settings.androidTouch.enabled != shouldEnable) {
+            viewModel.updateSettingsTransform {
+                it.copy(androidTouch = it.androidTouch.copy(enabled = shouldEnable))
+            }
+        }
+    }
     // 1.0.60: keyboard-to-gamepad mapping toggle.
     var keymapModeEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.keyboardToGamepad) }
     val streamReady = state.isNativeStreamReady()
@@ -8324,9 +8345,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         client.setControllerMouseAssistEnabled(!controllerMouseAssistEnabled)
                     },
                     onControllerMouseEmulationToggle = {
-                        val newState = !controllerMouseEmulationEnabled
-                        controllerMouseEmulationEnabled = newState
-                        client.setControllerMouseEmulationActive(newState)
+                        setControllerMouseEmulation(!controllerMouseEmulationEnabled)
                     },
                     onKeyboardToGamepadToggle = {
                         val newState = !keymapModeEnabled
@@ -8342,27 +8361,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         controlsOpen = false
                         exitConfirmOpen = true
                     },
-                    onTouchControlsToggle = {
-                        if (physicalControllerConnected && !touchControlsVisible) {
-                            showTouchControlsWithPhysicalController = true
-                            touchControlsForceShown = true
-                            if (!state.settings.androidTouch.enabled) {
-                                viewModel.updateSettings(
-                                    state.settings.copy(
-                                        androidTouch = state.settings.androidTouch.copy(enabled = true),
-                                    ),
-                                )
-                            }
-                        } else {
-                            val newEnabled = !state.settings.androidTouch.enabled
-                            touchControlsForceShown = newEnabled
-                            viewModel.updateSettings(
-                                state.settings.copy(
-                                    androidTouch = state.settings.androidTouch.copy(enabled = newEnabled),
-                                ),
-                            )
-                        }
-                    },
+                    onTouchControlsToggle = toggleTouchGamepadControls,
                     onMousePadToggle = {
                         viewModel.updateSettings(
                             state.settings.copy(
@@ -8554,17 +8553,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         }
                     },
                     onToggleKeyboard = { keyboardOpen = !keyboardOpen },
-                    onToggleTouchControls = {
-                        val newEnabled = !state.settings.androidTouch.enabled
-                        touchControlsForceShown = newEnabled
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.copy(
-                                    enabled = newEnabled,
-                                ),
-                            ),
-                        )
-                    },
+                    onToggleTouchControls = toggleTouchGamepadControls,
                     onTakeScreenshot = { takeScreenshot() },
                     onToggleRecording = { toggleStreamRecording() },
                     onToggleMusic = { musicMiniPlayerOpen = !musicMiniPlayerOpen },

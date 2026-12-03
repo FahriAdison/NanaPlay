@@ -41,6 +41,7 @@ export class GfnSignalingClient {
     private readonly signalingServer: string,
     private readonly sessionId: string,
     private readonly signalingUrl?: string,
+    private readonly reconnect?: boolean,
   ) {}
 
   private buildSignInUrl(): string {
@@ -57,6 +58,12 @@ export class GfnSignalingClient {
     signInUrl.searchParams.set("version", "2");
     signInUrl.searchParams.set("peer_role", "1");
     signInUrl.searchParams.set("pairing_id", this.sessionId);
+    // Upstream parity (6e76bd60): after a reconnect-recovery claim the next
+    // signaling connection must advertise reconnect=1 so the server keeps
+    // the session on the same signaling host instead of rotating.
+    if (this.reconnect) {
+      signInUrl.searchParams.set("reconnect", "1");
+    }
 
     const url = signInUrl.toString();
     console.log("[Signaling] URL:", url, "(server:", this.signalingServer, ", signalingUrl:", this.signalingUrl, ")");

@@ -99,8 +99,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import com.papahchan.nanaplay.keymap.GamepadOutput
-import com.papahchan.nanaplay.keymap.KeymapMapper
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -1309,9 +1307,6 @@ object NativeStreamInputRouter {
     private var nativeTouchEnabled = false
     private val touchSlots = TouchSlotAllocator()
 
-    init {
-        KeymapMapper.logger = { NativeInputDiagnostics.add(it) }
-    }
     /**
      * Tracks the initial DOWN position per pointer ID for jitter guard in native touch mode.
      * Entries are added on DOWN and removed on UP/CANCEL.
@@ -1343,7 +1338,7 @@ object NativeStreamInputRouter {
         }
     }
 
-    /** 1.0.60: exposes the active stream client for the keyboard-to-gamepad mapper. */
+    /** Exposes the active stream client for lifecycle input cleanup. */
     fun getClient(): NativeStreamClient? = client
 
     /**
@@ -1729,52 +1724,9 @@ object NativeStreamInputRouter {
         touchSlots.clear()
     }
 
-    private var lastSyntheticMoveLogMs = 0L
-
-    fun dispatchSyntheticTouch(phase: Int, normX: Float, normY: Float, pointerId: Int = 0x5443414D): Boolean {
-        val phaseName = when (phase) {
-            TouchPhase.DOWN -> "DOWN"
-            TouchPhase.UP -> "UP"
-            TouchPhase.MOVE -> "MOVE"
-            TouchPhase.CANCEL -> "CANCEL"
-            else -> phase.toString()
-        }
-        val current = client
-        if (current == null) {
-            NativeInputDiagnostics.add("touch-drag $phaseName FAIL client=null ptr=0x${Integer.toHexString(pointerId)}")
-            return false
-        }
-        val lifting = phase == TouchPhase.UP || phase == TouchPhase.CANCEL
-        val slot = if (lifting) touchSlots.release(pointerId) else touchSlots.acquire(pointerId)
-        if (slot == null) {
-            NativeInputDiagnostics.add("touch-drag $phaseName FAIL slot=null (active=${touchSlots.activeCount}) ptr=0x${Integer.toHexString(pointerId)}")
-            return false
-        }
-        val record = TouchRecord(
-            slot = slot,
-            phase = phase,
-            x = (normX * TOUCH_COORDINATE_MAX).toInt().coerceIn(0, TOUCH_COORDINATE_MAX),
-            y = (normY * TOUCH_COORDINATE_MAX).toInt().coerceIn(0, TOUCH_COORDINATE_MAX),
-            timestampUs = timestampUs(),
-        )
-        val sent = current.sendNativeTouch(listOf(record))
-        val now = SystemClock.uptimeMillis()
-        if (phase != TouchPhase.MOVE || !sent || now - lastSyntheticMoveLogMs >= 200L) {
-            if (phase == TouchPhase.MOVE) lastSyntheticMoveLogMs = now
-            val slotDesc = if (lifting) "$slot (released)" else "$slot"
-            NativeInputDiagnostics.add(
-                "touch-drag $phaseName x=${"%.2f".format(normX)} y=${"%.2f".format(normY)} slot=$slotDesc ptr=0x${Integer.toHexString(pointerId)} sent=$sent"
-            )
-        }
-        return sent
-    }
-
     fun dispatchExternalMouseTouch(event: MotionEvent, width: Int, height: Int): Boolean {
         if (streamUiActive) return false
         if (!event.isExternalMousePointerEvent()) return false
-        if (KeymapMapper.active && KeymapMapper.isAltBypassActive()) {
-            return client?.let { dispatchNativeTouch(event, it, width, height) } == true
-        }
         if (mouseDirectClick) return false // Handled in dispatchTouch instead
         if (shouldPassTouchToNativeUi(event, width, height)) return false
         return client?.dispatchMotion(event) == true
@@ -3971,9 +3923,6 @@ class NativeStreamClient(
     private var mouseLastY = 0f
     private var mousePositionValid = false
     private val externalMouseMotionAccumulator = TouchMouseMotionAccumulator(minimumSendIntervalMs = 0L)
-    // F-25: sub-threshold mouse accumulator for keymap micro-aiming.
-    private var keymapMouseRemainderX = 0f
-    private var keymapMouseRemainderY = 0f
     private var mouseSuppressNextAbsoluteDelta = false
     private var inputDropLogged = false
     private var externalMouseEventLogged = false
@@ -4265,7 +4214,6 @@ class NativeStreamClient(
         if (released) return
         this.session = session
         this.settings = settings
-        KeymapMapper.logger = { NativeInputDiagnostics.add(it) }
         transportGeneration += 1
         reconnectAttempts = 0
         persistentStallStartMs = 0L
@@ -4559,8 +4507,6 @@ class NativeStreamClient(
         virtualRightStickActive = false
         virtualRightStickX = 0
         virtualRightStickY = 0
-        // F-25: also release keymap-side state (held keys/buttons, stick deflection).
-        KeymapMapper.releaseAll(keymapOutput)
         virtualControllerVisible = false
         physicalControllerConnected = false
         physicalControllerActive = false
@@ -4616,13 +4562,12 @@ class NativeStreamClient(
     }
 
     /**
-     * F-25: public virtual-gamepad-only reset. Zeroes sticks, buttons and triggers
-     * (both app-side and KeymapMapper-side state) and pushes the zeroed state.
-     * Call on lifecycle transitions (onStop), keymap deactivation, and disconnect
-     * so a key held during the transition can't stick forever.
+     * Public virtual-gamepad-only reset. Zeroes sticks, buttons and triggers
+     * and pushes the zeroed state.
+     * Call on lifecycle transitions (onStop) and disconnect
+     * so a button held during the transition can't stick forever.
      */
     fun resetVirtualGamepadState() {
-        KeymapMapper.releaseAll(keymapOutput)
         virtualButtons = 0
         virtualLeftTrigger = 0
         virtualRightTrigger = 0
@@ -4632,8 +4577,6 @@ class NativeStreamClient(
         virtualRightStickActive = false
         virtualRightStickX = 0
         virtualRightStickY = 0
-        keymapMouseRemainderX = 0f
-        keymapMouseRemainderY = 0f
         sendCurrentGamepadState()
     }
 
@@ -4757,62 +4700,6 @@ class NativeStreamClient(
     }
 
     private fun dispatchMouseLikePointer(event: MotionEvent): Boolean {
-        // F-23: keyboard→gamepad mouse routing; single funnel for pointer-capture + touch + generic motion.
-        // K-02: while Alt is held, mouse tap/drag is handled in
-        // NativeStreamInputRouter.dispatchExternalMouseTouch — consume here so the
-        // keymap path can't double-handle it.
-        if (KeymapMapper.active) {
-            if (KeymapMapper.isAltBypassActive()) return true
-            ensureExternalMousePointerCapture()
-            val rx = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else 0f
-            val ry = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else 0f
-            when (event.actionMasked) {
-                MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE -> {
-                    // Argon-2: no premature hasRelative threshold — accumulate EVERY raw
-                    // delta so micro-aiming (< 0.1px) isn't discarded before the
-                    // accumulator ever sees it. Absolute-delta fallback when pointer
-                    // capture is off.
-                    val rawDx = if (Build.VERSION.SDK_INT >= 26 && (rx != 0f || ry != 0f)) rx
-                        else if (event.isRelativeMousePointer()) event.x
-                        else if (mousePositionValid && mouseLastDeviceId == event.deviceId && mouseLastSource == event.source) event.x - mouseLastX
-                        else 0f
-                    val rawDy = if (Build.VERSION.SDK_INT >= 26 && (rx != 0f || ry != 0f)) ry
-                        else if (event.isRelativeMousePointer()) event.y
-                        else if (mousePositionValid && mouseLastDeviceId == event.deviceId && mouseLastSource == event.source) event.y - mouseLastY
-                        else 0f
-                    keymapMouseRemainderX += rawDx
-                    keymapMouseRemainderY += rawDy
-                    if (abs(keymapMouseRemainderX) >= 0.05f || abs(keymapMouseRemainderY) >= 0.05f) {
-                        KeymapMapper.onMouseMove(keymapOutput, keymapMouseRemainderX, keymapMouseRemainderY)
-                        keymapMouseRemainderX = 0f
-                        keymapMouseRemainderY = 0f
-                    }
-                    // F-25: drag-release fix — reconcile held buttons with buttonState
-                    // so a release that happens mid-drag can't stick the trigger.
-                    val bs = event.buttonState
-                    KeymapMapper.syncMouseButtons(
-                        keymapOutput,
-                        primaryHeld = bs and MotionEvent.BUTTON_PRIMARY != 0,
-                        secondaryHeld = bs and MotionEvent.BUTTON_SECONDARY != 0,
-                        tertiaryHeld = bs and MotionEvent.BUTTON_TERTIARY != 0,
-                    )
-                    rememberMousePosition(event)
-                }
-                MotionEvent.ACTION_BUTTON_PRESS -> KeymapMapper.onMouseButton(keymapOutput, event.actionButton.toGfnMouseButton(), true)
-                MotionEvent.ACTION_BUTTON_RELEASE -> KeymapMapper.onMouseButton(keymapOutput, event.actionButton.toGfnMouseButton(), false)
-                // F-25: don't hardcode left click — a right-click often arrives as
-                // ACTION_DOWN first, which used to fire a phantom left-click (RT).
-                MotionEvent.ACTION_DOWN -> KeymapMapper.onMouseButton(keymapOutput, event.primaryMouseButton(), true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    KeymapMapper.releaseMouseButtons(keymapOutput)
-                    keymapMouseRemainderX = 0f
-                    keymapMouseRemainderY = 0f
-                }
-            }
-            // A-04: don't swallow the scroll wheel — let ACTION_SCROLL fall through
-            // to the scroll handler below.
-            return event.actionMasked != MotionEvent.ACTION_SCROLL
-        }
         if (!externalMouseEventLogged) {
             externalMouseEventLogged = true
             val relativeDx = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else 0f
@@ -5078,20 +4965,9 @@ class NativeStreamClient(
         return sent
     }
 
-    // F-23: routes KeymapMapper output through the virtual controller methods.
-    private val keymapOutput = object : GamepadOutput {
-        override fun setButton(mask: Int, pressed: Boolean) = setVirtualButton(mask, pressed)
-        override fun setLeftStick(x: Float, y: Float) = setVirtualLeftStick(x, y)
-        override fun setRightStick(x: Float, y: Float) = setVirtualRightStick(x, y)
-        override fun setTrigger(left: Boolean, pressed: Boolean) = setVirtualTrigger(left, pressed)
-        override fun sendTouchDrag(phase: Int, x: Float, y: Float): Boolean {
-            return NativeStreamInputRouter.dispatchSyntheticTouch(phase, x, y)
-        }
-    }
-
     fun setVirtualButton(buttonMask: Int, pressed: Boolean) {
         // When left-stick mouse emulation is active, intercept A (left click) and B (right click).
-        if (controllerMouseEmulationActive && !KeymapMapper.active) {
+        if (controllerMouseEmulationActive) {
             val mouseButton = AndroidControllerMouseAssist.mouseButtonForGamepad(buttonMask)
             if (mouseButton != null) {
                 setControllerMouseButton(mouseButton, pressed)
@@ -5138,7 +5014,7 @@ class NativeStreamClient(
         val scale = radialDeadzoneScale(x, y, deadzone = 0.08f)
         val normalizedX = x * scale
         val normalizedY = y * scale
-        if (controllerMouseEmulationActive && !KeymapMapper.active) {
+        if (controllerMouseEmulationActive) {
             // Redirect left-stick input to mouse movement; keep virtual stick zeroed so the game
             // receives no stick deflection from the touch controller either.
             physicalLeftStickX = normalizedX
@@ -5156,12 +5032,10 @@ class NativeStreamClient(
     }
 
     fun setVirtualRightStick(x: Float, y: Float) {
-        // F-02: mouse has no mechanical stick drift — don't cut micro-aiming (< 12.8px)
-        // with the gamepad radial deadzone.
-        val scale = if (KeymapMapper.active) 1f else radialDeadzoneScale(x, y, deadzone = 0.08f)
+        val scale = radialDeadzoneScale(x, y, deadzone = 0.08f)
         val normalizedX = x * scale
         val normalizedY = y * scale
-        if (controllerMouseEmulationActive && !KeymapMapper.active) {
+        if (controllerMouseEmulationActive) {
             // Redirect right-stick input to scrolling; keep virtual stick zeroed.
             physicalRightStickX = normalizedX
             physicalRightStickY = normalizedY
@@ -6954,7 +6828,6 @@ class NativeStreamClient(
             effectiveRightStickY() != 0
 
     private fun hasAnyControllerState(): Boolean =
-            KeymapMapper.active ||
             physicalControllerConnected ||
             physicalControllerActive ||
             virtualControllerVisible ||
@@ -7340,10 +7213,7 @@ class NativeStreamClient(
     }
 
     private fun currentGamepadBitmap(controllerId: Int): Int {
-        // F-24: keep the virtual controller connected while keyboard→gamepad
-        // mapping is active, even when all virtual buttons are released.
-        val connected = KeymapMapper.active ||
-            physicalControllerConnected ||
+        val connected = physicalControllerConnected ||
             physicalControllerActive ||
             virtualControllerVisible ||
             virtualButtons != 0 ||
@@ -8186,8 +8056,6 @@ object SdpTools {
 
 class InputEncoder {
     private var protocolVersion = 3
-    // Argon-2: touched from the main thread AND the keymap mouse-decay thread —
-    // use a thread-safe map to avoid ConcurrentModificationException/ANR.
     private val gamepadSequences = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
     fun setProtocolVersion(version: Int) {

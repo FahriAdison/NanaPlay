@@ -317,7 +317,6 @@ import com.opencloudgaming.opennow.ui.theme.tint
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import com.papahchan.nanaplay.keymap.KeymapMapper
 
 // Aliases onto the shared token layer. The names stay so existing call sites keep working; the
 // values now live in exactly one place instead of being duplicated across two files.
@@ -7310,8 +7309,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var videoTransportFallbackReason by remember { mutableStateOf<String?>(null) }
     var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     var controllerMouseEmulationEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.controllerMouseEmulation) }
-    // 1.0.60: keyboard-to-gamepad mapping toggle.
-    var keymapModeEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.keyboardToGamepad) }
     val streamReady = state.isNativeStreamReady()
     val tvProfile = state.androidTvProfile
     LaunchedEffect(session?.sessionId) {
@@ -7661,10 +7658,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
             NativeStreamInputRouter.setAndroidTvProfile(false)
             NativeStreamInputRouter.setStreamUiActive(false)
             NativeStreamInputRouter.detach(client)
-            // F-24: release the keyboard→gamepad mapper so it doesn't leak
-            // the client reference or stay active after leaving the stream.
-            KeymapMapper.active = false
-            KeymapMapper.onDeactivated()
             client.release()
         }
     }
@@ -7846,20 +7839,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     LaunchedEffect(client, controllerMouseEmulationEnabled, streamReady) {
         if (streamReady) {
             client.setControllerMouseEmulationActive(controllerMouseEmulationEnabled)
-        }
-    }
-    LaunchedEffect(client, keymapModeEnabled, streamReady, streamOverlayOpen) {
-        if (streamReady) {
-            // F-24: disable mapping while an overlay (browser, etc.) is open so
-            // the physical keyboard can type there; release on deactivate.
-            val active = keymapModeEnabled && !streamOverlayOpen
-            KeymapMapper.active = active
-            if (!active) {
-                KeymapMapper.onDeactivated()
-                // F-25: push zeroed state so keys held when the mapper turns off
-                // (overlay opened, toggle off) can't stick on the server.
-                client.resetVirtualGamepadState()
-            }
         }
     }
     val activeStreamMode = activeStreamModeStatus(
@@ -8169,7 +8148,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     touchControlsVisible = touchControlsVisible,
                     controllerMouseAssistEnabled = controllerMouseAssistEnabled,
                     controllerMouseEmulationEnabled = controllerMouseEmulationEnabled,
-                    keymapModeEnabled = keymapModeEnabled,
                     showSessionTimer = state.settings.sessionCounterEnabled,
                     sessionTimerLimit = smartSessionLimit,
                     sessionStartedAtMs = sessionStartedAtMs,
@@ -8251,16 +8229,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     },
                     onControllerMouseEmulationToggle = {
                         setControllerMouseEmulation(!controllerMouseEmulationEnabled)
-                    },
-                    onKeyboardToGamepadToggle = {
-                        val newState = !keymapModeEnabled
-                        keymapModeEnabled = newState
-                        if (newState) {
-                            KeymapMapper.active = true
-                        } else {
-                            KeymapMapper.active = false
-                            KeymapMapper.onDeactivated()
-                        }
                     },
                     onExit = {
                         controlsOpen = false
@@ -8943,7 +8911,7 @@ private fun StreamVideoSurface(
                             scaleY = stretchScale.second
                             setOnKeyListener(null)
                             setOnGenericMotionListener { _, event ->
-                                if (currentHideExternalMousePointer && !KeymapMapper.isAltBypassActive()) {
+                                if (currentHideExternalMousePointer) {
                                     currentPointerRootView.hideAndroidPointerTree()
                                 }
                                 client.dispatchMotion(event)
@@ -9676,7 +9644,6 @@ private fun StreamControlsPanel(
     touchControlsVisible: Boolean,
     controllerMouseAssistEnabled: Boolean,
     controllerMouseEmulationEnabled: Boolean,
-    keymapModeEnabled: Boolean,
     showSessionTimer: Boolean,
     sessionTimerLimit: SmartSessionLimit,
     sessionStartedAtMs: Long,
@@ -9706,7 +9673,6 @@ private fun StreamControlsPanel(
     onSteamMenuOpen: () -> Unit,
     onControllerMouseAssistToggle: () -> Unit,
     onControllerMouseEmulationToggle: () -> Unit,
-    onKeyboardToGamepadToggle: () -> Unit,
     onExit: () -> Unit,
     onTouchControlsToggle: () -> Unit,
     onMousePadToggle: () -> Unit,
@@ -9822,8 +9788,6 @@ private fun StreamControlsPanel(
                     settings = settings,
                     controllerMouseEmulationEnabled = controllerMouseEmulationEnabled,
                     onControllerMouseEmulationToggle = onControllerMouseEmulationToggle,
-                    keymapModeEnabled = keymapModeEnabled,
-                    onKeyboardToGamepadToggle = onKeyboardToGamepadToggle,
                     onMouseSensitivityChange = onMouseSensitivityChange,
                     onMouseScrollSensitivityChange = onMouseScrollSensitivityChange,
                     onNativeTouchScrollScaleChange = onNativeTouchScrollScaleChange,
@@ -11022,8 +10986,6 @@ private fun LazyListScope.mouseModePageItems(
     settings: AppSettings,
     controllerMouseEmulationEnabled: Boolean,
     onControllerMouseEmulationToggle: () -> Unit,
-    keymapModeEnabled: Boolean,
-    onKeyboardToGamepadToggle: () -> Unit,
     onMouseSensitivityChange: (Float) -> Unit,
     onMouseScrollSensitivityChange: (Int) -> Unit,
     onNativeTouchScrollScaleChange: (Float) -> Unit,
@@ -11039,17 +11001,6 @@ private fun LazyListScope.mouseModePageItems(
                 onControllerMouseEmulationToggle()
             },
             value = onOffLabel(controllerMouseEmulationEnabled),
-        )
-    }
-    item {
-        ControlSwitchRow(
-            label = stringResource(R.string.stream_panel_keymap_mode),
-            checked = keymapModeEnabled,
-            onCheckedChange = {
-                onButtonTone()
-                onKeyboardToGamepadToggle()
-            },
-            value = onOffLabel(keymapModeEnabled),
         )
     }
     if (controllerMouseEmulationEnabled) {

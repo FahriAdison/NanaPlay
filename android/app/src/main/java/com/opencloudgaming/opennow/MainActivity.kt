@@ -29,8 +29,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
-import com.papahchan.nanaplay.keymap.GamepadOutput
-import com.papahchan.nanaplay.keymap.KeymapMapper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -187,41 +185,6 @@ class MainActivity : ComponentActivity() {
         if (streamSystemUiActive && event.isAndroidVolumeKey()) {
             return super.dispatchKeyEvent(event)
         }
-        // 1.0.60: keyboard-to-gamepad mapping intercepts hardware keyboard before the stream.
-        // Mapper lives in the :keymap Gradle module (separate DFA pass).
-        if (KeymapMapper.active && event.isHardwareKeyboardEvent()) {
-            // F-25: swallow OS auto-repeat floods; the mapper tracks held keys itself
-            // and ignores repeats, so forwarding them would only waste data-channel bandwidth.
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
-            // K-03: toggle pointer capture + OS cursor tree while Alt is held so the
-            // Android cursor is visible for menu taps, then restore capture on release.
-            if (Build.VERSION.SDK_INT >= 26 &&
-                (event.keyCode == KeyEvent.KEYCODE_ALT_LEFT || event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT)
-            ) {
-                window?.decorView?.let { decor ->
-                    if (event.action == KeyEvent.ACTION_DOWN) {
-                        decor.releasePointerCapture()
-                        decor.showAndroidPointerTree()
-                    } else if (event.action == KeyEvent.ACTION_UP) {
-                        decor.hideAndroidPointerTree()
-                        decor.requestPointerCapture()
-                        NativeStreamInputRouter.releaseAllNativeTouches()
-                    }
-                }
-            }
-            val client = NativeStreamInputRouter.getClient()
-            if (client != null) {
-                val output = client.asGamepadOutput()
-                val action = when (event.action) {
-                    KeyEvent.ACTION_DOWN -> KeymapMapper.ACTION_DOWN
-                    KeyEvent.ACTION_UP -> KeymapMapper.ACTION_UP
-                    else -> -1
-                }
-                if (action >= 0 && KeymapMapper.onKeyEvent(output, event.keyCode, action)) {
-                    return true
-                }
-            }
-        }
         if (NativeStreamInputRouter.dispatchKey(event)) {
             return true
         }
@@ -274,10 +237,6 @@ class MainActivity : ComponentActivity() {
         if (streamSystemUiActive && (event.isMouseLikePointerEvent() || event.isControllerMotionEvent())) {
             enforceStreamSystemUiFromInput()
         }
-        // 1.0.60: keyboard-to-gamepad mapping intercepts physical mouse before the stream.
-        // F-23: mouse routing moved to NativeStreamClient.dispatchMouseLikePointer
-        // (the single funnel for pointer capture + touch + generic motion); the
-        // old block here missed those paths and never ran onMouseDecay.
         return NativeStreamInputRouter.dispatchMotion(event) ||
             dispatchGamepadHatNavigation(event) ||
             super.dispatchGenericMotionEvent(event)
@@ -770,25 +729,6 @@ class MainActivity : ComponentActivity() {
         private const val MIN_PIP_ASPECT_RATIO = 1f / 2.39f
         private const val MAX_PIP_ASPECT_RATIO = 2.39f
     }
-
-    // 1.0.60: keyboard-to-gamepad helpers. Mapper logic lives in the :keymap module;
-    // these adapters bridge Android events and the app's NativeStreamClient.
-    private fun NativeStreamClient.asGamepadOutput(): GamepadOutput =
-        object : GamepadOutput {
-            override fun setButton(mask: Int, pressed: Boolean) {
-                // Map keymap button masks back to the app's GamepadButtonMapping.
-                setVirtualButton(mask, pressed)
-            }
-            override fun setLeftStick(x: Float, y: Float) = setVirtualLeftStick(x, y)
-            override fun setRightStick(x: Float, y: Float) = setVirtualRightStick(x, y)
-            override fun setTrigger(left: Boolean, pressed: Boolean) =
-                setVirtualTrigger(left, pressed)
-        }
-
-    private fun KeyEvent.isHardwareKeyboardEvent(): Boolean =
-        !AndroidControllerInput.isControllerEvent(source, deviceId) &&
-            ((source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD ||
-                InputDevice.getDevice(deviceId)?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC)
 }
 
 internal fun shouldPeriodicallyEnforceStreamSystemUi(

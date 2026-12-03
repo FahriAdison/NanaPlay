@@ -1660,13 +1660,12 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     .getOrDefault(emptyList())
             }
             val fetchedSubscription = subscription.await()
-            val enrichedSession = persistSubscriptionTier(session, fetchedSubscription)
+            persistSubscriptionTier(session, fetchedSubscription)
             val fetchedRegions = regions.await()
             _state.update { current ->
                 current.copy(
                     authSession = current.authSession
-                        ?.takeIf { it.user.userId == enrichedSession.user.userId }
-                        ?.let { enrichedSession }
+                        ?.takeIf { it.user.userId == session.user.userId }
                         ?: current.authSession,
                     savedAccounts = savedAccountsSnapshot(),
                     subscriptionInfo = fetchedSubscription ?: current.subscriptionInfo,

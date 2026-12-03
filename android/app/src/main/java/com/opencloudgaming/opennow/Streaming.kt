@@ -1370,6 +1370,9 @@ object NativeStreamInputRouter {
         }
     }
 
+    /** Keepalive gate consults this so mouse-driven state doesn't spam keepalives. */
+    fun isTouchMouseEnabled(): Boolean = touchMouseEnabled
+
     fun setMouseDirectClick(enabled: Boolean) {
         mouseDirectClick = enabled
         touchMouseState.reset(client)
@@ -6213,7 +6216,7 @@ class NativeStreamClient(
                         shouldSendGamepadKeepalive(
                             hasControllerState = hasAnyControllerState(),
                             hasActiveControllerInput = hasActiveControllerInput(),
-                            touchMouseEnabled = touchMouseEnabled,
+                            touchMouseEnabled = NativeStreamInputRouter.isTouchMouseEnabled(),
                         )
                     ) {
                         sendCurrentGamepadState()

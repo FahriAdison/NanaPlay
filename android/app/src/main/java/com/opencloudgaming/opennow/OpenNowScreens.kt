@@ -7403,29 +7403,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var statsVisible by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
     var streamStats by remember { mutableStateOf(StreamRuntimeStats()) }
     var videoTransportFallbackReason by remember { mutableStateOf<String?>(null) }
-    var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     var controllerMouseEmulationEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.controllerMouseEmulation) }
-    val setControllerMouseEmulation: (Boolean) -> Unit = { enabled ->
-        controllerMouseEmulationEnabled = enabled
-        client.setControllerMouseEmulationActive(enabled)
-    }
-    // Restoring touch controls while mouse emulation is active must also hand controller input back to gamepad mode.
-    val toggleTouchGamepadControls = {
-        val restoringGamepad = controllerMouseEmulationEnabled
-        if (restoringGamepad) {
-            setControllerMouseEmulation(false)
-        }
-        val shouldEnable = if (restoringGamepad) true else !state.settings.androidTouch.enabled
-        if (physicalControllerConnected && shouldEnable) {
-            showTouchControlsWithPhysicalController = true
-        }
-        touchControlsForceShown = shouldEnable
-        if (state.settings.androidTouch.enabled != shouldEnable) {
-            viewModel.updateSettingsTransform {
-                it.copy(androidTouch = it.androidTouch.copy(enabled = shouldEnable))
-            }
-        }
-    }
     // 1.0.60: keyboard-to-gamepad mapping toggle.
     var keymapModeEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.keyboardToGamepad) }
     val streamReady = state.isNativeStreamReady()
@@ -7447,6 +7425,28 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     // applies: the game is showing its own touch UI, so a virtual pad on top of it is in the way.
     // But if the user explicitly toggles touch controls ON (FAB or panel), their choice wins.
     var touchControlsForceShown by remember(session?.sessionId) { mutableStateOf(false) }
+    var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
+    val setControllerMouseEmulation: (Boolean) -> Unit = { enabled ->
+        controllerMouseEmulationEnabled = enabled
+        client.setControllerMouseEmulationActive(enabled)
+    }
+    // Restoring touch controls while mouse emulation is active must also hand controller input back to gamepad mode.
+    val toggleTouchGamepadControls = {
+        val restoringGamepad = controllerMouseEmulationEnabled
+        if (restoringGamepad) {
+            setControllerMouseEmulation(false)
+        }
+        val shouldEnable = if (restoringGamepad) true else !state.settings.androidTouch.enabled
+        if (physicalControllerConnected && shouldEnable) {
+            showTouchControlsWithPhysicalController = true
+        }
+        touchControlsForceShown = shouldEnable
+        if (state.settings.androidTouch.enabled != shouldEnable) {
+            viewModel.updateSettingsTransform {
+                it.copy(androidTouch = it.androidTouch.copy(enabled = shouldEnable))
+            }
+        }
+    }
     val nativeTouchActive = !tvProfile && shouldUseNativeTouch(state.settings.androidTouch.nativeTouchMode, state.streamGame)
     val touchControlsVisible = shouldShowAndroidTouchControls(
         tvProfile = tvProfile,

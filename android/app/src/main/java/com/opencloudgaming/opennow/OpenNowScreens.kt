@@ -7403,6 +7403,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var statsVisible by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
     var streamStats by remember { mutableStateOf(StreamRuntimeStats()) }
     var videoTransportFallbackReason by remember { mutableStateOf<String?>(null) }
+    var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     var controllerMouseEmulationEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.controllerMouseEmulation) }
     // 1.0.60: keyboard-to-gamepad mapping toggle.
     var keymapModeEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.keyboardToGamepad) }
@@ -7571,7 +7572,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
             },
         )
     }
-    var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     val setControllerMouseEmulation: (Boolean) -> Unit = { enabled ->
         controllerMouseEmulationEnabled = enabled
         client.setControllerMouseEmulationActive(enabled)

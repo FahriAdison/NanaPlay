@@ -1446,6 +1446,8 @@ object NativeStreamInputRouter {
         }
     }
 
+    internal fun isStreamUiActive(): Boolean = streamUiActive
+
     fun normalizedStreamUiKeyCode(event: KeyEvent): Int? {
         if (!streamUiActive) return null
         return when (event.keyCode) {
@@ -3968,6 +3970,7 @@ class NativeStreamClient(
     private var mouseLastX = 0f
     private var mouseLastY = 0f
     private var mousePositionValid = false
+    private val externalMouseMotionAccumulator = TouchMouseMotionAccumulator(minimumSendIntervalMs = 0L)
     // F-25: sub-threshold mouse accumulator for keymap micro-aiming.
     private var keymapMouseRemainderX = 0f
     private var keymapMouseRemainderY = 0f
@@ -3976,6 +3979,8 @@ class NativeStreamClient(
     private var externalMouseEventLogged = false
     private var externalMouseMoveSentLogged = false
     private var externalMouseAbsoluteJumpLogged = false
+    private var externalMousePointerCaptureLostLogged = false
+    private var externalMousePointerCaptureReacquiredLogged = false
     private var hardwareKeyboardEventLogged = false
     private var physicalGamepadAxisLogged = false
     private var lastStatsSample: StreamStatsSample? = null
@@ -4597,10 +4602,13 @@ class NativeStreamClient(
         controllerAxisAvailability.clear()
         mousePositionValid = false
         mouseSuppressNextAbsoluteDelta = false
+        externalMouseMotionAccumulator.reset()
         inputDropLogged = false
         externalMouseEventLogged = false
         externalMouseMoveSentLogged = false
         externalMouseAbsoluteJumpLogged = false
+        externalMousePointerCaptureLostLogged = false
+        externalMousePointerCaptureReacquiredLogged = false
         hardwareKeyboardEventLogged = false
         physicalGamepadAxisLogged = false
         inputEncoder.resetGamepadSequences()
@@ -4703,6 +4711,51 @@ class NativeStreamClient(
         )
     }
 
+    private fun ensureExternalMousePointerCapture() {
+        if (Build.VERSION.SDK_INT < 26) return
+        if (NativeStreamInputRouter.isStreamUiActive()) return
+        // F-01/K-09: Android 14 drops pointer capture on any screen touch or Alt release.
+        // Re-acquire capture on any mouse activity when not captured so camera aiming never freezes at the screen edge.
+        // K-04: capture on the DecorView (rootView, the focused view holding the
+        // OnCapturedPointerListener), not the renderer (isFocusable=false).
+        runCatching {
+            val root = renderer?.rootView ?: return
+            if (!root.isAttachedToWindow || root.hasPointerCapture()) return
+            if (!externalMousePointerCaptureLostLogged) {
+                externalMousePointerCaptureLostLogged = true
+                NativeInputDiagnostics.add("pointer capture lost root=${root.javaClass.simpleName} focus=${root.hasWindowFocus()}")
+            }
+            root.requestPointerCapture()
+            if (!externalMousePointerCaptureReacquiredLogged) {
+                externalMousePointerCaptureReacquiredLogged = true
+                NativeInputDiagnostics.add("pointer capture re-acquired root=${root.javaClass.simpleName}")
+            }
+        }.onFailure { error ->
+            NativeInputDiagnostics.add("pointer capture re-acquire failed error=${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun sendExternalMouseMove(
+        dx: Float,
+        dy: Float,
+        eventTimeMs: Long,
+        mode: String,
+        event: MotionEvent,
+    ) {
+        val delta = externalMouseMotionAccumulator.add(
+            dx = dx,
+            dy = dy,
+            eventTimeMs = eventTimeMs,
+            sensitivity = settings.mouseSensitivity,
+            acceleration = settings.mouseAcceleration,
+        ) ?: return
+        val sent = sendRawMouseMove(delta.dx, delta.dy, partiallyReliable = true)
+        if (sent && !externalMouseMoveSentLogged) {
+            externalMouseMoveSentLogged = true
+            NativeInputDiagnostics.add("external mouse move sent source=${event.source} device=${event.deviceId} mode=$mode")
+        }
+    }
+
     private fun dispatchMouseLikePointer(event: MotionEvent): Boolean {
         // F-23: keyboard→gamepad mouse routing; single funnel for pointer-capture + touch + generic motion.
         // K-02: while Alt is held, mouse tap/drag is handled in
@@ -4710,16 +4763,7 @@ class NativeStreamClient(
         // keymap path can't double-handle it.
         if (KeymapMapper.active) {
             if (KeymapMapper.isAltBypassActive()) return true
-            // F-01/K-09: Android 14 drops pointer capture on any screen touch or Alt release.
-            // Re-acquire capture on any mouse activity when not captured so camera aiming never freezes at the screen edge.
-            // K-04: capture on the DecorView (rootView, the focused view holding the
-            // OnCapturedPointerListener), not the renderer (isFocusable=false).
-            if (Build.VERSION.SDK_INT >= 26) {
-                runCatching {
-                    val root = renderer?.rootView
-                    if (root != null && root.isAttachedToWindow && !root.hasPointerCapture()) root.requestPointerCapture()
-                }
-            }
+            ensureExternalMousePointerCapture()
             val rx = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else 0f
             val ry = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else 0f
             when (event.actionMasked) {
@@ -4781,44 +4825,34 @@ class NativeStreamClient(
             MotionEvent.ACTION_HOVER_MOVE,
             MotionEvent.ACTION_MOVE,
             -> {
+                ensureExternalMousePointerCapture()
                 val relativeDx = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else 0f
                 val relativeDy = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else 0f
-                if (abs(relativeDx) >= 0.5f || abs(relativeDy) >= 0.5f) {
-                    val sent = sendTouchMouseMove(relativeDx.roundToInt(), relativeDy.roundToInt())
-                    if (sent && !externalMouseMoveSentLogged) {
-                        externalMouseMoveSentLogged = true
-                        NativeInputDiagnostics.add("external mouse move sent source=${event.source} device=${event.deviceId} mode=relative")
-                    }
+                if (relativeDx != 0f || relativeDy != 0f) {
+                    sendExternalMouseMove(relativeDx, relativeDy, event.eventTime, "relative", event)
                     mousePositionValid = false
                 } else if (event.isRelativeMousePointer()) {
                     val positionDx = event.x
                     val positionDy = event.y
-                    if (abs(positionDx) >= 0.5f || abs(positionDy) >= 0.5f) {
-                        val sent = sendTouchMouseMove(positionDx.roundToInt(), positionDy.roundToInt())
-                        if (sent && !externalMouseMoveSentLogged) {
-                            externalMouseMoveSentLogged = true
-                            NativeInputDiagnostics.add("external mouse move sent source=${event.source} device=${event.deviceId} mode=relativePosition")
-                        }
+                    if (positionDx != 0f || positionDy != 0f) {
+                        sendExternalMouseMove(positionDx, positionDy, event.eventTime, "relativePosition", event)
                     }
                     mousePositionValid = false
                 } else if (mousePositionValid && mouseLastDeviceId == event.deviceId && mouseLastSource == event.source) {
                     val dx = event.x - mouseLastX
                     val dy = event.y - mouseLastY
-                    if (abs(dx) >= 0.5f || abs(dy) >= 0.5f) {
+                    if (dx != 0f || dy != 0f) {
                         val discontinuous = mouseSuppressNextAbsoluteDelta ||
                             abs(dx) > EXTERNAL_MOUSE_ABSOLUTE_DELTA_LIMIT_PX ||
                             abs(dy) > EXTERNAL_MOUSE_ABSOLUTE_DELTA_LIMIT_PX
                         if (discontinuous) {
+                            externalMouseMotionAccumulator.reset()
                             if (!externalMouseAbsoluteJumpLogged) {
                                 externalMouseAbsoluteJumpLogged = true
                                 NativeInputDiagnostics.add("external mouse absolute delta rebased source=${event.source} device=${event.deviceId} dx=${dx.roundToInt()} dy=${dy.roundToInt()}")
                             }
                         } else {
-                            val sent = sendTouchMouseMove(dx.roundToInt(), dy.roundToInt())
-                            if (sent && !externalMouseMoveSentLogged) {
-                                externalMouseMoveSentLogged = true
-                                NativeInputDiagnostics.add("external mouse move sent source=${event.source} device=${event.deviceId} mode=absoluteDelta")
-                            }
+                            sendExternalMouseMove(dx, dy, event.eventTime, "absoluteDelta", event)
                         }
                         mouseSuppressNextAbsoluteDelta = false
                     }

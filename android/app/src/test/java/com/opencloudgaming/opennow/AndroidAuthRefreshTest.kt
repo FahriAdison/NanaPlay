@@ -155,7 +155,10 @@ class AndroidAuthRefreshTest {
     @Test
     fun catalog401RetriesOnceWithRefreshedTokenForSameAccount() = runTest {
         val initial = session("stale-token")
-        val refreshed = session("fresh-token")
+        // Real GFN refresh rotates the id token used for catalog GraphQL requests.
+        val refreshed = session("fresh-token").copy(
+            tokens = session("fresh-token").tokens.copy(idToken = "fresh-id-token"),
+        )
         var refreshCalls = 0
         val seenTokens = mutableListOf<String>()
 
@@ -167,14 +170,14 @@ class AndroidAuthRefreshTest {
             },
         ) { token ->
             seenTokens += token
-            if (token == "client-stale-token" || token == "id-token") {
+            if (token == "id-token") {
                 throw GfnGraphQlUnauthorizedException("401")
             }
             "ok:$token"
         }
 
         assertEquals(1, refreshCalls)
-        assertTrue(result == "ok:client-fresh-token" || result == "ok:id-token")
+        assertEquals("ok:fresh-id-token", result)
     }
 
     @Test

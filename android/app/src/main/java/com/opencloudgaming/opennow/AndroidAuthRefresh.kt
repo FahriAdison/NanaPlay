@@ -44,7 +44,7 @@ internal fun AuthSession?.isSameAuthAccount(expected: AuthSession): Boolean =
         provider.code == expected.provider.code
 
 internal fun AuthSession.gfnRequestToken(): String =
-    tokens.clientToken ?: tokens.idToken ?: tokens.accessToken
+    tokens.idToken ?: tokens.accessToken
 
 internal suspend fun <T> retryGfnCatalogUnauthorized(
     session: AuthSession,

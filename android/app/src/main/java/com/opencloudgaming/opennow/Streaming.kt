@@ -1038,6 +1038,12 @@ internal class OverlayShortcutTracker(
                     }
                     singleHoldScheduled = runnable
                     postDelayed(holdMs, runnable)
+                    // 1.0.116: forward the DOWN press immediately so quick START taps reach
+                    // the game on time. Previously DOWN was deferred to ACTION_UP, which made
+                    // START unreliable in games (DOWN+UP delivered in the same instant).
+                    // The hold timer above still fires the system menu; ACTION_UP then
+                    // releases the game-side button so it can't stick.
+                    client?.dispatchKey(event)
                     return true
                 } else {
                     return true
@@ -1049,6 +1055,9 @@ internal class OverlayShortcutTracker(
                 if (singleHoldTriggered) {
                     singleHoldTriggered = false
                     pendingSingleDown = null
+                    // The hold path opened the system menu after a real button press: release
+                    // the game-side START so the game doesn't see it stuck down.
+                    client?.dispatchKey(event)
                     return true
                 }
                 val savedDown = pendingSingleDown

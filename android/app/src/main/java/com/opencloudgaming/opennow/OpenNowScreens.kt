@@ -7887,6 +7887,8 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 decodedResolution = streamStats.resolution,
                 serverNegotiatedResolution = session.negotiatedStreamProfile?.resolution,
                 hideExternalMousePointer = externalMousePassthroughActive,
+                streamStreaming = streamState == "Streaming",
+                initialVideoFrameRendered = initialVideoFrameRendered,
                 touchMouseEnabled = touchInputEnabled && state.settings.androidTouch.mousePad,
                 pinchZoomEnabled = streamPinchZoomEnabled(
                     touchMouseEnabled = touchInputEnabled && state.settings.androidTouch.mousePad,
@@ -8629,6 +8631,7 @@ private fun QuickBarAction(
             .size(size)
             .clip(CircleShape)
             .background(if (active) activeTint.copy(alpha = 0.18f) else Color.Transparent)
+            .focusProperties { canFocus = false }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -8763,6 +8766,8 @@ private fun StreamVideoSurface(
     decodedResolution: String?,
     serverNegotiatedResolution: String?,
     hideExternalMousePointer: Boolean,
+    streamStreaming: Boolean,
+    initialVideoFrameRendered: Boolean,
     touchMouseEnabled: Boolean,
     pinchZoomEnabled: Boolean,
     externalMouseRoot: android.view.View?,
@@ -8854,8 +8859,13 @@ private fun StreamVideoSurface(
         )
     }
     DisposableEffect(client, rootView, pointerRootView, hideExternalMousePointer) {
+        NativeStreamInputRouter.setPointerCaptureDesired(hideExternalMousePointer)
+        if (Build.VERSION.SDK_INT >= 26) {
+            rootView.defaultFocusHighlightEnabled = false
+            pointerRootView.defaultFocusHighlightEnabled = false
+        }
         pointerRootView.configureAndroidMousePointerCapture(hideExternalMousePointer, { currentOnMouseCaptureInput() }) { event ->
-            client.dispatchMotion(event)
+            NativeStreamInputRouter.dispatchCapturedMotion(event)
         }
         if (hideExternalMousePointer) {
             pointerRootView.hideAndroidPointerTree()
@@ -8863,8 +8873,17 @@ private fun StreamVideoSurface(
             pointerRootView.showAndroidPointerTree()
         }
         onDispose {
+            NativeStreamInputRouter.setPointerCaptureDesired(false)
             pointerRootView.clearAndroidMousePointerCapture()
             pointerRootView.showAndroidPointerTree()
+        }
+    }
+    LaunchedEffect(pointerRootView, hideExternalMousePointer, streamStreaming, initialVideoFrameRendered) {
+        if (hideExternalMousePointer && streamStreaming) {
+            val reason = if (initialVideoFrameRendered) "first_frame_streaming" else "stream_state_streaming"
+            pointerRootView.activateAndroidMousePointerCaptureOnStart(reason) {
+                currentOnMouseCaptureInput()
+            }
         }
     }
     Box(
@@ -8906,6 +8925,9 @@ private fun StreamVideoSurface(
                         client.createRenderer(ctx, settings).apply {
                             isFocusable = false
                             isFocusableInTouchMode = false
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                defaultFocusHighlightEnabled = false
+                            }
                             hideAndroidPointerTree()
                             scaleX = stretchScale.first
                             scaleY = stretchScale.second
@@ -8914,7 +8936,7 @@ private fun StreamVideoSurface(
                                 if (currentHideExternalMousePointer) {
                                     currentPointerRootView.hideAndroidPointerTree()
                                 }
-                                client.dispatchMotion(event)
+                                NativeStreamInputRouter.dispatchMotion(event)
                             }
                             setOnTouchListener { view, event ->
                                 NativeStreamInputRouter.dispatchTouch(event, view.width, view.height)
@@ -8933,14 +8955,12 @@ private fun StreamVideoSurface(
                             renderer.scaleY = stretchScale.second
                         }
                         if (appliedPointerHidden != hideExternalMousePointer || appliedPointerRoot !== pointerRootView) {
-                            pointerRootView.configureAndroidMousePointerCapture(hideExternalMousePointer, { currentOnMouseCaptureInput() }) { event ->
-                                client.dispatchMotion(event)
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                renderer.defaultFocusHighlightEnabled = false
                             }
                             if (hideExternalMousePointer) {
-                                pointerRootView.hideAndroidPointerTree()
                                 renderer.hideAndroidPointerTree()
                             } else {
-                                pointerRootView.showAndroidPointerTree()
                                 renderer.showAndroidPointerTree()
                             }
                             appliedPointerHidden = hideExternalMousePointer
@@ -9035,37 +9055,62 @@ private fun androidNullPointerIcon(view: android.view.View): PointerIcon? =
 
 private fun View.configureAndroidMousePointerCapture(enabled: Boolean, onCaptureInput: () -> Unit = {}, onMotion: (MotionEvent) -> Boolean) {
     if (Build.VERSION.SDK_INT < 26) return
+    defaultFocusHighlightEnabled = false
     if (!enabled) {
         clearAndroidMousePointerCapture()
         return
     }
+    // Keep DecorView non-clickable so Android never draws focus/pressed highlights over the stream.
+    setOnClickListener(null)
+    isClickable = false
     setOnCapturedPointerListener { _, event ->
         onCaptureInput()
         onMotion(event)
     }
-    // Argon-2: Android 14 drops pointer capture on any screen touch — re-acquire
-    // it when the user taps the view so the camera doesn't freeze at the edge.
-    setOnClickListener {
-        if (Build.VERSION.SDK_INT >= 26 && !hasPointerCapture()) {
-            runCatching { requestPointerCapture() }
-                .onFailure { error -> NativeInputDiagnostics.add("pointer capture re-acquire failed error=${error.javaClass.simpleName}") }
+    NativeStreamInputRouter.setCapturedPointerListenerActive(true)
+    activateAndroidMousePointerCaptureOnStart("surface_configure", onCaptureInput)
+}
+
+private fun View.activateAndroidMousePointerCaptureOnStart(reason: String, onCaptureInput: () -> Unit = {}) {
+    if (Build.VERSION.SDK_INT < 26) return
+    defaultFocusHighlightEnabled = false
+    val requestCapture: () -> Unit = {
+        if (isAttachedToWindow && hasWindowFocus()) {
+            if (!hasPointerCapture()) {
+                isFocusable = true
+                isFocusableInTouchMode = true
+                requestFocus()
+                onCaptureInput()
+                runCatching { requestPointerCapture() }
+                    .onFailure { error ->
+                        NativeInputDiagnostics.add("pointer capture request failed reason=$reason error=${error.javaClass.simpleName}")
+                    }
+            }
+            NativeInputDiagnostics.addRetained(
+                key = "mouse.capture-start",
+                message = "mouse capture active on stream start reason=$reason captured=${hasPointerCapture()} windowFocus=${hasWindowFocus()}",
+            )
+        } else {
+            NativeInputDiagnostics.addRetained(
+                key = "mouse.capture-start",
+                message = "mouse capture deferred on stream start reason=$reason attached=$isAttachedToWindow windowFocus=${hasWindowFocus()} captured=${hasPointerCapture()}",
+            )
         }
     }
+    requestCapture()
     post {
-        if (isAttachedToWindow && hasWindowFocus() && !hasPointerCapture()) {
-            isFocusable = true
-            isFocusableInTouchMode = true
-            requestFocus()
-            onCaptureInput()
-            runCatching { requestPointerCapture() }
-                .onFailure { error -> NativeInputDiagnostics.add("pointer capture request failed error=${error.javaClass.simpleName}") }
+        if (NativeStreamInputRouter.isPointerCaptureDesired() && !hasPointerCapture()) {
+            requestCapture()
         }
     }
 }
 
 private fun View.clearAndroidMousePointerCapture() {
     if (Build.VERSION.SDK_INT < 26) return
+    NativeStreamInputRouter.setCapturedPointerListenerActive(false)
     setOnCapturedPointerListener(null)
+    setOnClickListener(null)
+    isClickable = false
     runCatching { releasePointerCapture() }
         .onFailure { error -> NativeInputDiagnostics.add("pointer capture release failed error=${error.javaClass.simpleName}") }
 }

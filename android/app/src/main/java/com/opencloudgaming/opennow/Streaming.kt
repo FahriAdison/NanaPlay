@@ -1271,6 +1271,11 @@ object NativeStreamInputRouter {
     @Volatile
     private var streamUiActive = false
     @Volatile
+    private var pointerCaptureDesired = false
+    @Volatile
+    private var capturedPointerListenerActive = false
+    private var lastMouseDropReasonLogged: String? = null
+    @Volatile
     private var streamChromePassthroughBounds: TouchPassthroughBounds? = null
     @Volatile
     private var streamPanelPassthroughBounds: TouchPassthroughBounds? = null
@@ -1438,10 +1443,24 @@ object NativeStreamInputRouter {
         streamUiActive = active
         if (active) {
             overlayShortcutTracker.reset()
+        } else {
+            lastMouseDropReasonLogged = null
         }
     }
 
     internal fun isStreamUiActive(): Boolean = streamUiActive
+
+    fun setPointerCaptureDesired(desired: Boolean) {
+        pointerCaptureDesired = desired
+    }
+
+    fun isPointerCaptureDesired(): Boolean = pointerCaptureDesired
+
+    fun setCapturedPointerListenerActive(active: Boolean) {
+        capturedPointerListenerActive = active
+    }
+
+    internal fun isCapturedPointerListenerActive(): Boolean = capturedPointerListenerActive
 
     fun normalizedStreamUiKeyCode(event: KeyEvent): Int? {
         if (!streamUiActive) return null
@@ -1725,11 +1744,19 @@ object NativeStreamInputRouter {
     }
 
     fun dispatchExternalMouseTouch(event: MotionEvent, width: Int, height: Int): Boolean {
-        if (streamUiActive) return false
         if (!event.isExternalMousePointerEvent()) return false
+        if (streamUiActive) {
+            logMouseDrop("streamUiActive", "external_mouse_touch", event)
+            return false
+        }
         if (mouseDirectClick) return false // Handled in dispatchTouch instead
         if (shouldPassTouchToNativeUi(event, width, height)) return false
-        return client?.dispatchMotion(event) == true
+        val current = client
+        if (current == null) {
+            logMouseDrop("client_not_attached", "external_mouse_touch", event)
+            return false
+        }
+        return current.dispatchMotion(event)
     }
 
     fun dispatchKey(event: KeyEvent): Boolean {
@@ -1773,13 +1800,45 @@ object NativeStreamInputRouter {
     }
 
     fun dispatchMotion(event: MotionEvent): Boolean {
-        if (streamUiActive && event.isExternalMousePointerEvent()) {
+        val isExternalMouse = event.isExternalMousePointerEvent()
+        if (streamUiActive && isExternalMouse) {
+            logMouseDrop("streamUiActive", "generic_motion", event)
             return false
         }
         if (streamUiActive && event.isNativeUiNavigationMotion()) {
             return false
         }
-        return client?.dispatchMotion(event) == true
+        val current = client
+        if (current == null) {
+            if (isExternalMouse) {
+                logMouseDrop("client_not_attached", "generic_motion", event)
+            }
+            return false
+        }
+        return current.dispatchMotion(event)
+    }
+
+    fun dispatchCapturedMotion(event: MotionEvent): Boolean {
+        if (streamUiActive) {
+            logMouseDrop("streamUiActive", "captured_pointer", event)
+            return false
+        }
+        val current = client
+        if (current == null) {
+            logMouseDrop("client_not_attached", "captured_pointer", event)
+            return false
+        }
+        return current.dispatchMotion(event)
+    }
+
+    private fun logMouseDrop(reason: String, route: String, event: MotionEvent) {
+        val message = "external mouse event dropped reason=$reason route=$route source=${event.source} deviceId=${event.deviceId} action=${event.actionMasked}"
+        if (lastMouseDropReasonLogged != reason) {
+            lastMouseDropReasonLogged = reason
+            NativeInputDiagnostics.addRetained("mouse.drop.$reason", message)
+        } else {
+            NativeInputDiagnostics.retainThrottled("mouse.last-drop", 1_000L) { message }
+        }
     }
 
     private fun KeyEvent.isStreamSystemMenuKey(): Boolean =
@@ -2925,6 +2984,31 @@ internal data class TouchMouseDelta(
     val dy: Int,
 )
 
+/**
+ * Tracks one-shot reliable mouse warm-up per transport lifecycle.
+ */
+internal class MouseInputPrimer {
+    @Volatile
+    private var primed = false
+
+    fun reset() {
+        primed = false
+    }
+
+    fun isPrimed(): Boolean = primed
+
+    fun tryPrime(
+        reliableOpen: Boolean,
+        streamStreaming: Boolean,
+        sendZeroDeltaMove: () -> Boolean,
+    ): Boolean {
+        if (primed || !reliableOpen || !streamStreaming) return false
+        if (!sendZeroDeltaMove()) return false
+        primed = true
+        return true
+    }
+}
+
 internal class TouchMouseMotionAccumulator(
     private val minimumSendIntervalMs: Long = 8L,
 ) {
@@ -3923,6 +4007,8 @@ class NativeStreamClient(
     private var mouseLastY = 0f
     private var mousePositionValid = false
     private val externalMouseMotionAccumulator = TouchMouseMotionAccumulator(minimumSendIntervalMs = 0L)
+    private val mouseInputPrimer = MouseInputPrimer()
+    @Volatile private var streamStreaming = false
     private var mouseSuppressNextAbsoluteDelta = false
     private var inputDropLogged = false
     private var externalMouseEventLogged = false
@@ -3930,6 +4016,7 @@ class NativeStreamClient(
     private var externalMouseAbsoluteJumpLogged = false
     private var externalMousePointerCaptureLostLogged = false
     private var externalMousePointerCaptureReacquiredLogged = false
+    private var externalMouseNonPointerDropLogged = false
     private var hardwareKeyboardEventLogged = false
     private var physicalGamepadAxisLogged = false
     private var lastStatsSample: StreamStatsSample? = null
@@ -4549,12 +4636,14 @@ class NativeStreamClient(
         mousePositionValid = false
         mouseSuppressNextAbsoluteDelta = false
         externalMouseMotionAccumulator.reset()
+        mouseInputPrimer.reset()
         inputDropLogged = false
         externalMouseEventLogged = false
         externalMouseMoveSentLogged = false
         externalMouseAbsoluteJumpLogged = false
         externalMousePointerCaptureLostLogged = false
         externalMousePointerCaptureReacquiredLogged = false
+        externalMouseNonPointerDropLogged = false
         hardwareKeyboardEventLogged = false
         physicalGamepadAxisLogged = false
         inputEncoder.resetGamepadSequences()
@@ -4612,6 +4701,13 @@ class NativeStreamClient(
         if (event.isMouseLikePointer()) {
             return dispatchMouseLikePointer(event)
         }
+        if (event.hasPointerLikeSource() && !externalMouseNonPointerDropLogged) {
+            externalMouseNonPointerDropLogged = true
+            NativeInputDiagnostics.addRetained(
+                key = "mouse.drop.not_isMouseLikePointer",
+                message = "external mouse event dropped reason=!isMouseLikePointer source=${event.source} deviceId=${event.deviceId} action=${event.actionMasked}",
+            )
+        }
         return false
     }
 
@@ -4657,13 +4753,22 @@ class NativeStreamClient(
     private fun ensureExternalMousePointerCapture() {
         if (Build.VERSION.SDK_INT < 26) return
         if (NativeStreamInputRouter.isStreamUiActive()) return
-        // F-01/K-09: Android 14 drops pointer capture on any screen touch or Alt release.
-        // Re-acquire capture on any mouse activity when not captured so camera aiming never freezes at the screen edge.
-        // K-04: capture on the DecorView (rootView, the focused view holding the
-        // OnCapturedPointerListener), not the renderer (isFocusable=false).
+        if (!NativeStreamInputRouter.isCapturedPointerListenerActive()) {
+            NativeInputDiagnostics.retainThrottled("mouse.last-drop", 1_000L) {
+                "pointer capture deferred reason=listener_not_active"
+            }
+            return
+        }
+        // K-04: capture on DecorView (rootView holding OnCapturedPointerListener), not renderer.
         runCatching {
             val root = renderer?.rootView ?: return
             if (!root.isAttachedToWindow || root.hasPointerCapture()) return
+            if (!root.hasWindowFocus()) {
+                NativeInputDiagnostics.retainThrottled("mouse.capture-deferred", 1_000L) {
+                    "pointer capture deferred reason=no_window_focus root=${root.javaClass.simpleName}"
+                }
+                return
+            }
             if (!externalMousePointerCaptureLostLogged) {
                 externalMousePointerCaptureLostLogged = true
                 NativeInputDiagnostics.add("pointer capture lost root=${root.javaClass.simpleName} focus=${root.hasWindowFocus()}")
@@ -4702,10 +4807,12 @@ class NativeStreamClient(
     private fun dispatchMouseLikePointer(event: MotionEvent): Boolean {
         if (!externalMouseEventLogged) {
             externalMouseEventLogged = true
+            val captured = if (Build.VERSION.SDK_INT >= 26) renderer?.rootView?.hasPointerCapture() == true else false
             val relativeDx = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else 0f
             val relativeDy = if (Build.VERSION.SDK_INT >= 26) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else 0f
-            NativeInputDiagnostics.add(
-                "external mouse event action=${event.actionMasked} source=${event.source} device=${event.deviceId} buttons=${event.buttonState} relativeDx=$relativeDx relativeDy=$relativeDy",
+            NativeInputDiagnostics.addRetained(
+                key = "mouse.first-event",
+                message = "first external mouse event received source=${event.source} deviceId=${event.deviceId} capture=$captured action=${event.actionMasked} buttons=${event.buttonState} relativeDx=$relativeDx relativeDy=$relativeDy",
             )
         }
         when (event.actionMasked) {
@@ -5131,6 +5238,8 @@ class NativeStreamClient(
         lastParsedGameFps = null
         partiallyReliableGamepadMask = 0
         hapticsAdvertised = null
+        streamStreaming = false
+        mouseInputPrimer.reset()
         if (clearInputState) resetInputState()
         if (rendererSinkAttached) {
             videoTrack?.removeSink(renderer)
@@ -5373,7 +5482,9 @@ class NativeStreamClient(
                                             )
                                             signaling?.sendAnswer(munged, nvst)
                                             recordStreamDiagnostic("local description set and answer sent")
+                                            streamStreaming = true
                                             emitState("Streaming")
+                                            tryPrimeMouseInput(reason = "stream_streaming")
                                             startHeartbeat()
                                             startGamepadKeepalive()
                                             startStatsPolling()
@@ -6010,6 +6121,7 @@ class NativeStreamClient(
                     NativeInputDiagnostics.add("input channel open label=$normalizedLabel")
                     updateHapticsAdvertisement(force = true)
                     schedulePrimeConnectedGamepadState(reason = "channel open $normalizedLabel")
+                    tryPrimeMouseInput(reason = "channel_open_$normalizedLabel")
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
@@ -6086,6 +6198,7 @@ class NativeStreamClient(
         )
         updateHapticsAdvertisement(force = true)
         schedulePrimeConnectedGamepadState(reason = "input handshake")
+        tryPrimeMouseInput(reason = "input_handshake")
         return true
     }
 
@@ -6963,6 +7076,21 @@ class NativeStreamClient(
         updateHapticsAdvertisement(force = connectionChanged)
     }
 
+    private fun tryPrimeMouseInput(reason: String) {
+        val primed = mouseInputPrimer.tryPrime(
+            reliableOpen = reliableInput?.state() == DataChannel.State.OPEN,
+            streamStreaming = streamStreaming,
+        ) {
+            sendReliableInput(inputEncoder.encodeMouseMove(0, 0))
+        }
+        if (primed) {
+            NativeInputDiagnostics.addRetained(
+                key = "mouse.prime",
+                message = "mouse input primed reason=$reason reliable=${reliableInput?.state()} partial=${partiallyReliableInput?.state()}",
+            )
+        }
+    }
+
     private fun schedulePrimeConnectedGamepadState(reason: String) {
         scope.launch {
             primeConnectedGamepadState(reason)
@@ -7233,6 +7361,11 @@ class NativeStreamClient(
     }
 
     private fun MotionEvent.isFromSource(source: Int): Boolean = (this.source and source) == source
+    private fun MotionEvent.hasPointerLikeSource(): Boolean =
+        isFromSource(InputDevice.SOURCE_MOUSE) ||
+            isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+            isFromSource(InputDevice.SOURCE_TOUCHPAD)
+
     private fun MotionEvent.isMouseLikePointer(): Boolean {
         val controllerSource = isFromSource(InputDevice.SOURCE_JOYSTICK) || isFromSource(InputDevice.SOURCE_GAMEPAD)
         return isFromSource(InputDevice.SOURCE_MOUSE) ||

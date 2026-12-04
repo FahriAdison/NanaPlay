@@ -278,6 +278,9 @@ class MainActivity : ComponentActivity() {
             }
         } finally {
             NativeStreamInputRouter.postDispatchTouch(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                reacquireStreamPointerCaptureIfNeeded("touch_end")
+            }
         }
     }
 
@@ -301,10 +304,30 @@ class MainActivity : ComponentActivity() {
         if (hasFocus && streamSystemUiActive) {
             applyStreamSystemUi(true, force = true)
             applyStreamDisplayRefreshRate(streamDisplayRefreshActive, streamDisplayRefreshFps, force = true)
+            reacquireStreamPointerCaptureIfNeeded("window_focus")
         }
         if (hasFocus && consoleImmersiveActive) {
             applyConsoleImmersiveUi(true, force = true)
         }
+    }
+
+    private fun reacquireStreamPointerCaptureIfNeeded(reason: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!streamSystemUiActive || !NativeStreamInputRouter.isPointerCaptureDesired()) return
+        if (!NativeStreamInputRouter.isCapturedPointerListenerActive()) return
+        val decor = window?.decorView ?: return
+        if (!decor.isAttachedToWindow || !decor.hasWindowFocus() || decor.hasPointerCapture()) return
+        decor.defaultFocusHighlightEnabled = false
+        runCatching { decor.requestPointerCapture() }
+            .onSuccess {
+                NativeInputDiagnostics.addRetained(
+                    key = "mouse.capture-start",
+                    message = "mouse capture active on stream start reason=$reason captured=${decor.hasPointerCapture()} windowFocus=${decor.hasWindowFocus()}",
+                )
+            }
+            .onFailure { error ->
+                NativeInputDiagnostics.add("pointer capture request failed reason=$reason error=${error.javaClass.simpleName}")
+            }
     }
 
     fun enforceStreamSystemUiFromInput(bypassDebounce: Boolean = false) {

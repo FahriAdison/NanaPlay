@@ -7917,6 +7917,9 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     style = state.settings.streamStatsStyle,
                     metrics = state.settings.streamStatsMetrics,
                     serverLocation = session.zone,
+                    sessionLimit = smartSessionLimit,
+                    sessionStartedAtMs = sessionStartedAtMs,
+                    sessionNowMs = timerNowMs,
                     backgroundOpacity = state.settings.streamStatsBackgroundOpacity,
                     modifier = Modifier
                         .align(statsAlignment)
@@ -11285,6 +11288,16 @@ private fun LazyListScope.statusBarPageItems(
                     modifier = Modifier.width(itemWidth),
                     style = statusBarMetricStyle,
                 )
+                ControlSwitchRow(
+                    label = stringResource(R.string.stream_statusbar_metric_session_time),
+                    checked = metrics.sessionTime,
+                    onCheckedChange = {
+                    onButtonTone()
+                    onStatsMetricsChange(metrics.copy(sessionTime = !metrics.sessionTime))
+                    },
+                    modifier = Modifier.width(itemWidth),
+                    style = statusBarMetricStyle,
+                )
             }
         }
     }
@@ -11426,6 +11439,9 @@ private fun StreamStatsPill(
     style: StreamStatsStyle,
     metrics: StreamStatsMetrics,
     serverLocation: String?,
+    sessionLimit: SmartSessionLimit?,
+    sessionStartedAtMs: Long,
+    sessionNowMs: Long,
     backgroundOpacity: Float = 0.52f,
     modifier: Modifier = Modifier,
 ) {
@@ -11449,7 +11465,7 @@ private fun StreamStatsPill(
                 horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StreamStatsMetricItems(streamStats, streamSettings, metrics, deviceStatus, serverLocation)
+                StreamStatsMetricItems(streamStats, streamSettings, metrics, deviceStatus, serverLocation, sessionLimit, sessionStartedAtMs, sessionNowMs)
             }
         } else {
             FlowRow(
@@ -11466,6 +11482,9 @@ private fun StreamStatsPill(
                     metrics,
                     deviceStatus,
                     serverLocation,
+                    sessionLimit,
+                    sessionStartedAtMs,
+                    sessionNowMs,
                     // Two aligned columns instead of a ragged pair of runs.
                     itemModifier = Modifier.weight(1f),
                 )
@@ -11888,6 +11907,9 @@ private fun StreamStatsMetricItems(
     metrics: StreamStatsMetrics,
     deviceStatus: CompactStreamDeviceStatus,
     serverLocation: String?,
+    sessionLimit: SmartSessionLimit?,
+    sessionStartedAtMs: Long,
+    sessionNowMs: Long,
     /** Applied to every item; the expanded layout passes a weight so its two columns line up. */
     itemModifier: Modifier = Modifier,
 ) {
@@ -11970,6 +11992,15 @@ private fun StreamStatsMetricItems(
     if (metrics.location && !serverLocation.isNullOrBlank()) {
         val displayName = serverLocation.removePrefix("NPA-").removePrefix("NP-").uppercase()
         StreamStatsText(displayName, modifier = itemModifier)
+    }
+    if (metrics.sessionTime && sessionLimit != null) {
+        val remainingSeconds = sessionRemainingSeconds(sessionLimit, sessionStartedAtMs, sessionNowMs)
+        StreamStatsText(
+            value = stringResource(R.string.stream_stats_session_time, formatSessionTimerDuration(remainingSeconds)),
+            modifier = itemModifier,
+            quality = if (remainingSeconds <= 10 * 60) StreamQualityLevel.Poor else null,
+            contentDescription = stringResource(R.string.stream_stats_cd_session_time, formatSessionTimerDuration(remainingSeconds)),
+        )
     }
 }
 

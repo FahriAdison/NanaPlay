@@ -107,8 +107,9 @@ data class StreamStatsMetrics(
     val location: Boolean = true,
     val latency: Boolean = true,
     val packetLoss: Boolean = true,
+    val sessionTime: Boolean = false,
 ) {
-    fun enabledCount(): Int = listOf(fps, ping, bitrate, battery, connection, resolution, codec, location, latency, packetLoss).count { it }
+    fun enabledCount(): Int = listOf(fps, ping, bitrate, battery, connection, resolution, codec, location, latency, packetLoss, sessionTime).count { it }
 }
 
 @Serializable

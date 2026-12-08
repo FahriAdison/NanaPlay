@@ -164,6 +164,9 @@
     <string name="stream_statusbar_metric_server">Server</string>
     <string name="stream_statusbar_metric_latency">Dec / Jit</string>
     <string name="stream_statusbar_metric_loss">Loss</string>
+    <string name="stream_statusbar_metric_session_time">Waktu main</string>
+    <string name="stream_stats_session_time">Main %s</string>
+    <string name="stream_stats_cd_session_time">Sisa waktu sesi: %s</string>
 
     <!-- Session report -->
     <string name="session_report_score">%1$d/100</string>

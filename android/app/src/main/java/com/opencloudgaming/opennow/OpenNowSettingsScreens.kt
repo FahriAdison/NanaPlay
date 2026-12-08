@@ -805,7 +805,7 @@ private fun SettingsContent(
                     viewModel.updateStreamSettings { s -> s.copy(keyboardLayout = it) }
                 }
                 ChoiceOptionRow(stringResource(R.string.settings_game_language), gameLanguageOptions, settings.stream.gameLanguage) {
-                    viewModel.updateStreamSettings { s -> s.copy(gameLanguage = it) }
+                    viewModel.updateGameLanguage(it)
                 }
                 SettingSwitch(stringResource(R.string.settings_clipboard_paste), settings.clipboardPaste) { enabled -> viewModel.updateSettings(settings.copy(clipboardPaste = enabled)) }
                 SettingSwitch(stringResource(R.string.settings_phone_rumble_fallback), settings.phoneRumbleFallback) { enabled -> viewModel.updateSettings(settings.copy(phoneRumbleFallback = enabled)) }
@@ -871,6 +871,13 @@ private fun SettingsContent(
                     }
                 }
                 SettingSwitch(stringResource(R.string.settings_touch_controls), settings.androidTouch.enabled) { enabled -> viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(enabled = enabled))) }
+                SettingSwitch(
+                    label = stringResource(R.string.stream_panel_touch_keyboard_mode),
+                    checked = settings.androidTouch.keyboardModeEnabled,
+                    description = stringResource(R.string.stream_panel_touch_keyboard_mode_desc),
+                ) { enabled ->
+                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(keyboardModeEnabled = enabled)))
+                }
                 val touchStyleOptions = listOf(
                     SettingsChoiceOption(TouchControllerStyle.V1.name, "V1 (Solid)"),
                     SettingsChoiceOption(TouchControllerStyle.V2.name, "V2 (Clean Outline)")

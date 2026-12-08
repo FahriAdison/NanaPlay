@@ -190,6 +190,7 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:144.7559.09")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta4")
     implementation("com.posthog:posthog-android:3.51.2")
     // Encrypted storage for auth tokens (Android Keystore). 1.1.0-alpha06 is
     // needed for the MasterKey.Builder API (absent from 1.0.0); the code

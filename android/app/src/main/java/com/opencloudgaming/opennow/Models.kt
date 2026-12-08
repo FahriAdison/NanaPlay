@@ -214,6 +214,9 @@ internal fun StreamSettings.withMicrophoneSettingsFrom(source: StreamSettings): 
         microphoneDeviceId = source.microphoneDeviceId,
     )
 
+internal fun StreamSettings.withUserStreamOptionsFrom(source: StreamSettings): StreamSettings =
+    withMicrophoneSettingsFrom(source).copy(gameLanguage = source.gameLanguage)
+
 @Serializable
 enum class TouchControllerStyle {
     V1,
@@ -228,6 +231,36 @@ enum class TouchJoystickMode {
 
 @Serializable
 data class TouchOffset(val x: Float = 0f, val y: Float = 0f)
+
+@Serializable
+enum class TouchControlGroup {
+    LeftStick,
+}
+
+@Serializable
+data class TouchButtonAppearance(
+    val label: String = "",
+    val scale: Float = 1f,
+) {
+    fun normalized(): TouchButtonAppearance {
+        val cleanLabel = label.filterNot(Char::isISOControl).trim().take(MAX_TOUCH_BUTTON_LABEL_LENGTH)
+        return copy(label = cleanLabel, scale = scale.coerceIn(0.6f, 1.8f))
+    }
+}
+
+@Serializable
+data class KeyboardOverlayButton(
+    val id: String,
+    val actionId: String,
+    val layoutIndex: Int = -1,
+    val relativePosition: TouchOffset? = null,
+) {
+    fun positionKey(): String = "kbd_$id"
+    fun appearanceKey(): String = "kbd_$id"
+}
+
+internal const val MAX_TOUCH_BUTTON_LABEL_LENGTH = 12
+internal const val MAX_KEYBOARD_OVERLAY_BUTTONS = 24
 
 /**
  * Whether fingers are forwarded to the host as real touch rather than turned into a cursor.
@@ -284,6 +317,10 @@ data class AndroidTouchSettings(
     // 1.0.79: layout lock. When true, the stream panel cannot enter touch-layout
     // edit mode, protecting a customized layout from accidental drags/resets.
     val layoutLocked: Boolean = false,
+    val keyboardModeEnabled: Boolean = false,
+    val keyboardButtons: List<KeyboardOverlayButton> = defaultKeyboardOverlayButtons(),
+    val hiddenControls: Set<TouchControlGroup> = emptySet(),
+    val buttonAppearances: Map<String, TouchButtonAppearance> = emptyMap(),
 ) {
     fun getOffset(key: String): TouchOffset = offsets[key] ?: TouchOffset()
 
@@ -291,6 +328,33 @@ data class AndroidTouchSettings(
         val newOffsets = offsets.toMutableMap()
         newOffsets[key] = TouchOffset(x, y)
         return this.copy(offsets = newOffsets)
+    }
+
+    fun isControlVisible(group: TouchControlGroup): Boolean = group !in hiddenControls
+
+    fun withControlVisible(group: TouchControlGroup, visible: Boolean): AndroidTouchSettings =
+        copy(hiddenControls = if (visible) hiddenControls - group else hiddenControls + group)
+
+    fun withKeyboardButtonAdded(button: KeyboardOverlayButton): AndroidTouchSettings {
+        if (keyboardButtons.size >= MAX_KEYBOARD_OVERLAY_BUTTONS || keyboardButtons.any { it.id == button.id }) {
+            return this
+        }
+        return copy(keyboardButtons = normalizeKeyboardOverlayButtons(keyboardButtons + button))
+    }
+
+    fun withKeyboardButtonRemoved(buttonId: String): AndroidTouchSettings {
+        val prefix = "kbd_$buttonId"
+        return copy(
+            keyboardButtons = normalizeKeyboardOverlayButtons(keyboardButtons.filterNot { it.id == buttonId }),
+            buttonAppearances = buttonAppearances - prefix,
+            offsets = offsets.filterKeys { it != prefix && !it.startsWith("${prefix}_") },
+        )
+    }
+
+    fun withButtonAppearance(key: String, appearance: TouchButtonAppearance): AndroidTouchSettings {
+        val clean = appearance.normalized()
+        val next = if (clean == TouchButtonAppearance()) buttonAppearances - key else buttonAppearances + (key to clean)
+        return copy(buttonAppearances = next)
     }
 
     fun withResetOffsets(): AndroidTouchSettings {
@@ -374,6 +438,7 @@ data class AppSettings(
     val sessionClockShowDurationSeconds: Int = 30,
     val clipboardPaste: Boolean = true,
     val androidTouch: AndroidTouchSettings = AndroidTouchSettings(),
+    val gameTouchLayouts: Map<String, GameTouchLayouts> = emptyMap(),
     val androidStreamGuideDismissed: Boolean = false,
     val androidPhysicalControllerPromptDismissed: Boolean = false,
     /** IDs of GitHub announcements the user has already dismissed (1.0.34). */

@@ -254,6 +254,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -275,6 +276,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
@@ -7289,6 +7291,12 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     val audioController = remember(context) { AndroidNerdAudioController(context.applicationContext) }
     val session = state.streamSession
     val game = state.streamGame
+    val gameLayoutKey = game?.touchLayoutKey()
+    val gameLayouts = state.settings.gameTouchLayouts[gameLayoutKey]
+    val activeTouchLayout = gameLayouts?.selected
+    val touchSettings = remember(state.settings.androidTouch, activeTouchLayout) {
+        state.settings.touchSettingsFor(activeTouchLayout)
+    }
     var streamState by remember { mutableStateOf("Preparing") }
     var initialVideoFrameRendered by remember(session?.sessionId) { mutableStateOf(false) }
     val markInitialVideoFrameRendered by rememberUpdatedState<() -> Unit> {
@@ -7301,7 +7309,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     // NanaPlay 1.0.26: floating in-stream browser.
     var browserOpen by remember { mutableStateOf(false) }
     var audioMuted by remember { mutableStateOf(false) }
-    var touchLayoutEditing by remember { mutableStateOf(false) }
+    var touchLayoutEditing by remember(gameLayoutKey, activeTouchLayout?.id) { mutableStateOf(false) }
     var streamGuideOpen by remember(session?.sessionId) { mutableStateOf(false) }
     var streamGuideStep by remember(session?.sessionId) { mutableStateOf(StreamGuideStep.OpenControls) }
     var statsVisible by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
@@ -7395,6 +7403,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     }
     val openControlsForGuide = {
         keyboardOpen = false
+        touchLayoutEditing = false
         exitConfirmOpen = false
         physicalControllerPromptOpen = false
         if (streamGuideOpen && streamGuideStep == StreamGuideStep.OpenControls) {
@@ -7425,6 +7434,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
             exitConfirmOpen -> exitConfirmOpen = false
             keyboardOpen -> keyboardOpen = false
             physicalControllerPromptOpen -> physicalControllerPromptOpen = false
+            touchLayoutEditing -> touchLayoutEditing = false
             controlsOpen -> controlsOpen = false
             else -> controlsOpen = true
         }
@@ -7987,9 +7997,12 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 }
             }
             if (touchControlsVisible) {
-                TouchOverlay(
+                StreamTouchLayoutOverlay(
                     client = client,
-                    touch = state.settings.androidTouch.copy(enabled = true),
+                    touch = touchSettings.copy(enabled = true),
+                    gameKey = gameLayoutKey,
+                    layoutId = activeTouchLayout?.id,
+                    viewModel = viewModel,
                     onButtonTone = {
                         if (state.settings.phoneRumbleFallback) {
                             view.performHapticFeedback(
@@ -7999,15 +8012,6 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         }
                     },
                     layoutEditing = touchLayoutEditing,
-                    onSaveAllOffsets = { allOffsets ->
-                        viewModel.updateSettingsTransform { current ->
-                            var touch = current.androidTouch
-                            allOffsets.forEach { (key, offset) ->
-                                touch = touch.withOffset(key, offset.x, offset.y)
-                            }
-                            current.copy(androidTouch = touch)
-                        }
-                    },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
@@ -8034,46 +8038,22 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 }
             }
             if (touchLayoutEditing) {
-                val doneButtonTone = playButtonTone
-                Box(
-                    Modifier
-                        .align(Alignment.Center),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Button(
-                        onClick = {
-                            doneButtonTone()
-                            touchLayoutEditing = false
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 8.dp),
-                        modifier = Modifier.pointerInteropFilter { event ->
-                            if (event.action == MotionEvent.ACTION_UP ||
-                                event.action == MotionEvent.ACTION_DOWN
-                            ) {
-                                false // let Button's click handling still work
-                            } else {
-                                false
+                TouchLayoutEditorPanel(
+                    onDone = {
+                        playButtonTone()
+                        touchLayoutEditing = false
+                    },
+                    keyboardMode = touchSettings.keyboardModeEnabled,
+                    canAddKeyboardButton = touchSettings.keyboardButtons.size < MAX_KEYBOARD_OVERLAY_BUTTONS,
+                    onAddKeyboardButton = { actionId ->
+                        newKeyboardOverlayButton(actionId)?.let { button ->
+                            viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) {
+                                it.withKeyboardButtonAdded(button)
                             }
-                        },
-                    ) {
-                        Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.action_done),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
             if (streamGuideOpen) {
                 AnimatedLaunchOverlay(Modifier.align(Alignment.Center)) {
@@ -8214,7 +8194,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                     },
                     onTouchLayoutEditingToggle = {
                         // 1.0.79: a locked layout cannot enter edit mode.
-                        if (!state.settings.androidTouch.layoutLocked) {
+                        if (!touchSettings.layoutLocked) {
                             touchLayoutEditing = !touchLayoutEditing
                         }
                     },
@@ -8270,35 +8250,29 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         )
                     },
                     onToggleTouchControllerStyle = {
-                        val nextStyle = if (state.settings.androidTouch.touchControllerStyle == TouchControllerStyle.V1) {
-                            TouchControllerStyle.V2
-                        } else {
-                            TouchControllerStyle.V1
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { touch ->
+                            val nextStyle = if (touch.touchControllerStyle == TouchControllerStyle.V1) {
+                                TouchControllerStyle.V2
+                            } else {
+                                TouchControllerStyle.V1
+                            }
+                            touch.copy(touchControllerStyle = nextStyle)
                         }
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.copy(touchControllerStyle = nextStyle),
-                            ),
-                        )
                     },
                     onJoystickModeToggle = {
-                        val nextMode = if (state.settings.androidTouch.joystickMode == TouchJoystickMode.Fixed) {
-                            TouchJoystickMode.Dynamic
-                        } else {
-                            TouchJoystickMode.Fixed
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { touch ->
+                            val nextMode = if (touch.joystickMode == TouchJoystickMode.Fixed) {
+                                TouchJoystickMode.Dynamic
+                            } else {
+                                TouchJoystickMode.Fixed
+                            }
+                            touch.copy(joystickMode = nextMode)
                         }
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.copy(joystickMode = nextMode),
-                            ),
-                        )
                     },
                     onJoystickDeadZoneChange = { value ->
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.copy(joystickDeadZone = value),
-                            ),
-                        )
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) {
+                            it.copy(joystickDeadZone = value)
+                        }
                     },
                     onSharpeningToggle = {
                         viewModel.updateStreamSettings { settings ->
@@ -8327,16 +8301,16 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         )
                     },
                     onTouchScaleChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(scale = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(scale = value) }
                     },
                     onButtonScaleChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(buttonScale = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(buttonScale = value) }
                     },
                     onStickScaleChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(stickScale = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(stickScale = value) }
                     },
                     onOpacityChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(opacity = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(opacity = value) }
                     },
                     onMouseSensitivityChange = { value ->
                         viewModel.updateStreamSettings { s -> s.copy(mouseSensitivity = value) }
@@ -8351,33 +8325,41 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                         viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(nativeTouchJitterThresholdDp = value)) }
                     },
                     onTouchEdgePaddingChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(edgePaddingDp = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(edgePaddingDp = value) }
                     },
                     onTouchBottomPaddingChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(bottomPaddingDp = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(bottomPaddingDp = value) }
                     },
                     onTouchLeftOffsetChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(leftOffsetYDp = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(leftOffsetYDp = value) }
                     },
                     onTouchRightOffsetChange = { value ->
-                        viewModel.updateSettingsTransform { it.copy(androidTouch = it.androidTouch.copy(rightOffsetYDp = value)) }
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(rightOffsetYDp = value) }
                     },
                     onTouchLayoutReset = {
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.withResetOffsets()
-                            )
-                        )
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.withResetOffsets() }
                     },
                     onTouchLayoutLockChange = { locked ->
-                        viewModel.updateSettings(
-                            state.settings.copy(
-                                androidTouch = state.settings.androidTouch.copy(layoutLocked = locked)
-                            )
-                        )
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(layoutLocked = locked) }
                         // Leaving edit mode the moment the layout is locked.
                         if (locked) touchLayoutEditing = false
                     },
+                    onKeyboardModeToggle = { enabled ->
+                        viewModel.updateTouchLayout(gameLayoutKey, activeTouchLayout?.id) { it.copy(keyboardModeEnabled = enabled) }
+                    },
+                    touchSettings = touchSettings,
+                    gameLayouts = if (gameLayoutKey == null || tvProfile) null else ({
+                        key(gameLayoutKey) {
+                            GameTouchLayoutPicker(
+                                gameKey = gameLayoutKey,
+                                gameTitle = game.title,
+                                layouts = gameLayouts,
+                                touchSettings = touchSettings,
+                                keyboardOverlayActive = touchSettings.keyboardModeEnabled,
+                                viewModel = viewModel,
+                            )
+                        }
+                    }),
                     onBugReportSubmit = viewModel::submitBugReport,
                     onBugReportReset = viewModel::resetBugReportSubmission,
                     onButtonTone = playButtonTone,
@@ -9751,6 +9733,9 @@ private fun StreamControlsPanel(
     onBugReportReset: () -> Unit,
     onButtonTone: () -> Unit,
     highlightDone: Boolean = false,
+    touchSettings: AndroidTouchSettings = settings.androidTouch,
+    gameLayouts: (@Composable () -> Unit)? = null,
+    onKeyboardModeToggle: (Boolean) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val doneFocusRequester = remember { FocusRequester() }
@@ -9826,7 +9811,7 @@ private fun StreamControlsPanel(
                     onButtonTone = onButtonTone,
                 )
                 StreamControlsPage.Joysticks -> joystickPageItems(
-                    settings = settings.androidTouch,
+                    settings = touchSettings,
                     onModeToggle = onJoystickModeToggle,
                     onDeadZoneChange = onJoystickDeadZoneChange,
                     onStickScaleChange = onStickScaleChange,
@@ -10066,21 +10051,32 @@ private fun StreamControlsPanel(
                                 if (touchControlsVisible) R.string.common_visible else R.string.common_hidden,
                             ),
                         )
-                        ControlNavigationRow(
-                            label = stringResource(R.string.stream_panel_joysticks),
-                            onClick = {
+                        ControlSwitchRow(
+                            label = stringResource(R.string.stream_panel_touch_keyboard_mode),
+                            checked = touchSettings.keyboardModeEnabled,
+                            onCheckedChange = {
                                 onButtonTone()
-                                page = StreamControlsPage.Joysticks
+                                onKeyboardModeToggle(it)
                             },
-                            value = stringResource(
-                                when (settings.androidTouch.joystickMode) {
-                                    TouchJoystickMode.Fixed -> R.string.stream_panel_joystick_fixed
-                                    TouchJoystickMode.Dynamic -> R.string.stream_panel_joystick_dynamic
-                                },
-                            ),
+                            value = onOffLabel(touchSettings.keyboardModeEnabled),
                         )
+                        if (!touchSettings.keyboardModeEnabled) {
+                            ControlNavigationRow(
+                                label = stringResource(R.string.stream_panel_joysticks),
+                                onClick = {
+                                    onButtonTone()
+                                    page = StreamControlsPage.Joysticks
+                                },
+                                value = stringResource(
+                                    when (touchSettings.joystickMode) {
+                                        TouchJoystickMode.Fixed -> R.string.stream_panel_joystick_fixed
+                                        TouchJoystickMode.Dynamic -> R.string.stream_panel_joystick_dynamic
+                                    },
+                                ),
+                            )
+                        }
                         if (touchControlsVisible) {
-                            val cleanStyle = settings.androidTouch.touchControllerStyle == TouchControllerStyle.V2
+                            val cleanStyle = touchSettings.touchControllerStyle == TouchControllerStyle.V2
                             ControlSwitchRow(
                                 label = stringResource(R.string.stream_panel_clean_style),
                                 checked = cleanStyle,
@@ -10119,9 +10115,12 @@ private fun StreamControlsPanel(
             }
             if (!tvProfile) item {
                 ControlSection(stringResource(R.string.stream_panel_section_touch_layout)) {
+                    if (gameLayouts != null) {
+                        gameLayouts()
+                    }
                     // 1.0.79: layout lock. When locked, edit mode cannot be entered,
                     // protecting a customized layout from accidental drags/resets.
-                    val layoutLocked = settings.androidTouch.layoutLocked
+                    val layoutLocked = touchSettings.layoutLocked
                     ControlSwitchRow(
                         label = stringResource(R.string.stream_panel_lock_layout),
                         checked = layoutLocked,
@@ -10153,13 +10152,13 @@ private fun StreamControlsPanel(
                     )
                     // These seven drive the touch overlay live: watching it move while dragging is
                     // the whole point, so they preview on every frame as well as committing.
-                    TouchLayoutSlider(R.string.stream_panel_layout_scale, settings.androidTouch.scale, 0.6f, 1.4f, TOUCH_SCALE_SLIDER_STEP, onTouchScaleChange)
-                    TouchLayoutSlider(R.string.stream_panel_button_size, settings.androidTouch.buttonScale, 0.65f, 1.5f, TOUCH_SCALE_SLIDER_STEP, onButtonScaleChange)
-                    TouchLayoutSlider(R.string.stream_panel_opacity, settings.androidTouch.opacity, 0.15f, 1f, TOUCH_SCALE_SLIDER_STEP, onOpacityChange)
-                    TouchLayoutSlider(R.string.stream_panel_edge_padding, settings.androidTouch.edgePaddingDp, 0f, 72f, TOUCH_DP_SLIDER_STEP, onTouchEdgePaddingChange, unit = DP_UNIT)
-                    TouchLayoutSlider(R.string.stream_panel_bottom_padding, settings.androidTouch.bottomPaddingDp, 0f, 120f, TOUCH_DP_SLIDER_STEP, onTouchBottomPaddingChange, unit = DP_UNIT)
-                    TouchLayoutSlider(R.string.stream_panel_left_position, settings.androidTouch.leftOffsetYDp, -160f, 160f, TOUCH_DP_SLIDER_STEP, onTouchLeftOffsetChange, unit = DP_UNIT)
-                    TouchLayoutSlider(R.string.stream_panel_right_position, settings.androidTouch.rightOffsetYDp, -160f, 160f, TOUCH_DP_SLIDER_STEP, onTouchRightOffsetChange, unit = DP_UNIT)
+                    TouchLayoutSlider(R.string.stream_panel_layout_scale, touchSettings.scale, 0.6f, 1.4f, TOUCH_SCALE_SLIDER_STEP, onTouchScaleChange)
+                    TouchLayoutSlider(R.string.stream_panel_button_size, touchSettings.buttonScale, 0.65f, 1.5f, TOUCH_SCALE_SLIDER_STEP, onButtonScaleChange)
+                    TouchLayoutSlider(R.string.stream_panel_opacity, touchSettings.opacity, 0.15f, 1f, TOUCH_SCALE_SLIDER_STEP, onOpacityChange)
+                    TouchLayoutSlider(R.string.stream_panel_edge_padding, touchSettings.edgePaddingDp, 0f, 72f, TOUCH_DP_SLIDER_STEP, onTouchEdgePaddingChange, unit = DP_UNIT)
+                    TouchLayoutSlider(R.string.stream_panel_bottom_padding, touchSettings.bottomPaddingDp, 0f, 120f, TOUCH_DP_SLIDER_STEP, onTouchBottomPaddingChange, unit = DP_UNIT)
+                    TouchLayoutSlider(R.string.stream_panel_left_position, touchSettings.leftOffsetYDp, -160f, 160f, TOUCH_DP_SLIDER_STEP, onTouchLeftOffsetChange, unit = DP_UNIT)
+                    TouchLayoutSlider(R.string.stream_panel_right_position, touchSettings.rightOffsetYDp, -160f, 160f, TOUCH_DP_SLIDER_STEP, onTouchRightOffsetChange, unit = DP_UNIT)
                 }
             }
             item {
@@ -13998,18 +13997,169 @@ private fun QueueAdControlIconView(icon: QueueAdControlIcon, modifier: Modifier 
 }
 
 @Composable
+internal fun StreamTouchLayoutOverlay(
+    client: NativeStreamClient,
+    touch: AndroidTouchSettings,
+    gameKey: String?,
+    layoutId: String?,
+    viewModel: OpenNowViewModel,
+    onButtonTone: () -> Unit,
+    layoutEditing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // Pending drag offsets belong to the layout that was active when editing began.
+    key(gameKey, layoutId) {
+        TouchOverlay(
+            client = client,
+            touch = touch,
+            onButtonTone = onButtonTone,
+            layoutEditing = layoutEditing,
+            onSaveAllOffsets = { allOffsets ->
+                viewModel.updateTouchLayout(gameKey, layoutId) { current ->
+                    var updated = current
+                    allOffsets.forEach { (key, offset) ->
+                        updated = updated.withOffset(key, offset.x, offset.y)
+                    }
+                    updated
+                }
+            },
+            onKeyboardButtonLabelChange = { appearanceKey, label ->
+                viewModel.updateTouchLayout(gameKey, layoutId) { current ->
+                    val existing = current.buttonAppearances[appearanceKey] ?: TouchButtonAppearance()
+                    current.withButtonAppearance(appearanceKey, existing.copy(label = label))
+                }
+            },
+            onKeyboardButtonRemove = { buttonId ->
+                viewModel.updateTouchLayout(gameKey, layoutId) { it.withKeyboardButtonRemoved(buttonId) }
+            },
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+internal fun TouchLayoutEditorPanel(
+    onDone: () -> Unit,
+    keyboardMode: Boolean = false,
+    canAddKeyboardButton: Boolean = false,
+    onAddKeyboardButton: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var showButtonPicker by remember { mutableStateOf(false) }
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val maxDragX = with(density) { (maxWidth / 2 - 96.dp).toPx().coerceAtLeast(0f) }
+        val maxDragY = with(density) { (maxHeight / 2 - 48.dp).toPx().coerceAtLeast(0f) }
+        Surface(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .pointerInput(maxDragX, maxDragY) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        offsetX = (offsetX + dragAmount.x).coerceIn(-maxDragX, maxDragX)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(-maxDragY, maxDragY)
+                    }
+                },
+            shape = RoundedCornerShape(999.dp),
+            color = OpenNowPalette.PanelOverVideo,
+            contentColor = TextPrimary,
+            border = BorderStroke(1.dp, OpenNowPalette.PanelHairline),
+            tonalElevation = 8.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(R.string.touch_layout_edit_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (keyboardMode) {
+                    OutlinedButton(
+                        onClick = { showButtonPicker = true },
+                        enabled = canAddKeyboardButton,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.touch_keyboard_add_key))
+                    }
+                }
+                Button(
+                    onClick = onDone,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(R.string.action_done),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+    if (showButtonPicker) {
+        KeyboardButtonPickerDialog(
+            onDismiss = { showButtonPicker = false },
+            onSelect = { actionId ->
+                showButtonPicker = false
+                onAddKeyboardButton(actionId)
+            },
+        )
+    }
+}
+
+@Composable
+private fun KeyboardButtonPickerDialog(
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.touch_keyboard_add_key)) },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                items(keyboardButtonOptions, key = { it.actionId }) { option ->
+                    TextButton(
+                        onClick = { onSelect(option.actionId) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(option.capLabel, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
+}
+
+@Composable
 private fun TouchOverlay(
     client: NativeStreamClient,
     touch: AndroidTouchSettings,
     onButtonTone: () -> Unit,
     layoutEditing: Boolean,
     onSaveAllOffsets: (Map<String, TouchOffset>) -> Unit,
+    onKeyboardButtonLabelChange: (String, String) -> Unit = { _, _ -> },
+    onKeyboardButtonRemove: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val opacity = touch.opacity
     val layoutScale = touch.scale
     val buttonScale = touch.buttonScale
     val stickScale = touch.stickScale
+    val editorLayoutDirection = LocalLayoutDirection.current
 
     // 1.0.80: local drag state. Previously this was remember(touch.offsets),
     // so ANY settings write during edit mode (dragging the quick-bar FAB,
@@ -14062,8 +14212,8 @@ private fun TouchOverlay(
         }
     }
 
-    LaunchedEffect(client, touch.enabled) {
-        client.setVirtualControllerVisible(touch.enabled)
+    LaunchedEffect(client, touch.enabled, touch.keyboardModeEnabled) {
+        client.setVirtualControllerVisible(touch.enabled && !touch.keyboardModeEnabled)
         NativeStreamInputRouter.setTouchControllerVisible(touch.enabled)
     }
     DisposableEffect(client) {
@@ -14074,7 +14224,11 @@ private fun TouchOverlay(
         }
     }
 
-    CompositionLocalProvider(LocalTouchControllerStyle provides touch.touchControllerStyle) {
+    CompositionLocalProvider(
+        // Control anchors and saved offsets use physical screen coordinates.
+        LocalLayoutDirection provides LayoutDirection.Ltr,
+        LocalTouchControllerStyle provides touch.touchControllerStyle,
+    ) {
         BoxWithConstraints(
             modifier
                 .fillMaxSize()
@@ -14093,37 +14247,297 @@ private fun TouchOverlay(
                     onLocalOffsetChange(key + suffix, x, y)
                 }
 
-                if (landscape) {
-                    LandscapeTouchControls(
-                        client = client,
-                        opacity = opacity,
-                        layoutScale = layoutScale,
-                        buttonScale = buttonScale,
-                        stickScale = stickScale,
-                        joystickMode = touch.joystickMode,
-                        joystickDeadZone = touch.joystickDeadZone,
-                        viewportHeight = maxHeight,
-                        layoutEditing = layoutEditing,
-                        getLocalOffset = getOrientationLocalOffset,
-                        onLocalOffsetChange = onOrientationLocalOffsetChange,
-                        onButtonTone = onButtonTone,
-                    )
-                } else {
-                    PortraitTouchControls(
-                        client = client,
-                        opacity = opacity,
-                        layoutScale = layoutScale,
-                        buttonScale = buttonScale,
-                        stickScale = stickScale,
-                        joystickMode = touch.joystickMode,
-                        joystickDeadZone = touch.joystickDeadZone,
-                        layoutEditing = layoutEditing,
-                        getLocalOffset = getOrientationLocalOffset,
-                        onLocalOffsetChange = onOrientationLocalOffsetChange,
-                        onButtonTone = onButtonTone,
-                    )
+                when {
+                    touch.keyboardModeEnabled -> {
+                        KeyboardTouchControls(
+                            client = client,
+                            touch = touch,
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
+                            layoutEditing = layoutEditing,
+                            editorLayoutDirection = editorLayoutDirection,
+                            getStoredOffset = { key -> localOffsets[key + suffix] },
+                            getLocalOffset = getOrientationLocalOffset,
+                            onLocalOffsetChange = onOrientationLocalOffsetChange,
+                            onButtonTone = onButtonTone,
+                            onKeyboardButtonLabelChange = onKeyboardButtonLabelChange,
+                            onKeyboardButtonRemove = onKeyboardButtonRemove,
+                        )
+                    }
+                    landscape -> {
+                        LandscapeTouchControls(
+                            client = client,
+                            opacity = opacity,
+                            layoutScale = layoutScale,
+                            buttonScale = buttonScale,
+                            stickScale = stickScale,
+                            joystickMode = touch.joystickMode,
+                            joystickDeadZone = touch.joystickDeadZone,
+                            viewportHeight = maxHeight,
+                            layoutEditing = layoutEditing,
+                            getLocalOffset = getOrientationLocalOffset,
+                            onLocalOffsetChange = onOrientationLocalOffsetChange,
+                            onButtonTone = onButtonTone,
+                        )
+                    }
+                    else -> {
+                        PortraitTouchControls(
+                            client = client,
+                            opacity = opacity,
+                            layoutScale = layoutScale,
+                            buttonScale = buttonScale,
+                            stickScale = stickScale,
+                            joystickMode = touch.joystickMode,
+                            joystickDeadZone = touch.joystickDeadZone,
+                            layoutEditing = layoutEditing,
+                            getLocalOffset = getOrientationLocalOffset,
+                            onLocalOffsetChange = onOrientationLocalOffsetChange,
+                            onButtonTone = onButtonTone,
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.KeyboardTouchControls(
+    client: NativeStreamClient,
+    touch: AndroidTouchSettings,
+    viewportWidth: Dp,
+    viewportHeight: Dp,
+    layoutEditing: Boolean,
+    editorLayoutDirection: LayoutDirection,
+    getStoredOffset: (String) -> TouchOffset?,
+    getLocalOffset: (String) -> TouchOffset,
+    onLocalOffsetChange: (String, Float, Float) -> Unit,
+    onButtonTone: () -> Unit,
+    onKeyboardButtonLabelChange: (String, String) -> Unit,
+    onKeyboardButtonRemove: (String) -> Unit,
+) {
+    var editingButton by remember(layoutEditing) { mutableStateOf<KeyboardOverlayButton?>(null) }
+    val baseButtonSize = 50.dp * touch.buttonScale * touch.scale
+    val gap = 10.dp * touch.scale
+    val stickDiameter = 112.dp * touch.stickScale * touch.scale
+    if (touch.isControlVisible(TouchControlGroup.LeftStick)) {
+        val stickOffset = getLocalOffset("lstick")
+        TouchControlGroup(
+            id = "kbd-lstick",
+            layoutEditing = layoutEditing,
+            offsetX = stickOffset.x.dp,
+            offsetY = stickOffset.y.dp,
+            onOffsetChange = { x, y -> onLocalOffsetChange("lstick", x, y) },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 18.dp, bottom = 18.dp),
+        ) {
+            WasdVirtualStick(
+                client = client,
+                opacity = touch.opacity,
+                diameter = stickDiameter,
+                mode = touch.joystickMode,
+                deadZone = touch.joystickDeadZone,
+            )
+        }
+    }
+    touch.keyboardButtons.forEachIndexed { index, button ->
+        val option = keyboardButtonOption(button.actionId) ?: return@forEachIndexed
+        val appearance = touch.buttonAppearances[button.appearanceKey()] ?: TouchButtonAppearance()
+        val buttonSize = (baseButtonSize * appearance.scale).coerceIn(36.dp, 96.dp)
+        val availableX = (viewportWidth.value - buttonSize.value).coerceAtLeast(0f)
+        val availableY = (viewportHeight.value - buttonSize.value).coerceAtLeast(0f)
+        val offset = keyboardButtonViewportOffset(
+            index = button.layoutIndex.takeIf { it >= 0 } ?: index,
+            storedOffset = getStoredOffset(button.positionKey()),
+            relativePosition = button.relativePosition,
+            spacingDp = baseButtonSize.value + gap.value,
+            buttonSizeDp = buttonSize.value,
+            viewportWidthDp = viewportWidth.value,
+            viewportHeightDp = viewportHeight.value,
+        )
+        val label = appearance.label.takeIf { it.isNotBlank() } ?: option.capLabel
+        TouchControlGroup(
+            id = "kbd-${button.id}",
+            layoutEditing = layoutEditing,
+            offsetX = offset.x.dp,
+            offsetY = offset.y.dp,
+            minOffsetX = -availableX,
+            maxOffsetX = 0f,
+            minOffsetY = -availableY,
+            maxOffsetY = 0f,
+            onOffsetChange = { x, y -> onLocalOffsetChange(button.positionKey(), x, y) },
+            onEditTap = { editingButton = button },
+            modifier = Modifier.align(Alignment.BottomEnd),
+        ) {
+            KeyboardOverlayKeyButton(
+                buttonId = button.id,
+                label = label,
+                option = option,
+                client = client,
+                opacity = touch.opacity,
+                size = buttonSize,
+                onPressTone = onButtonTone,
+            )
+        }
+    }
+    editingButton?.let { target ->
+        if (layoutEditing) {
+            val defaultLabel = keyboardButtonOption(target.actionId)?.capLabel ?: target.actionId
+            val currentLabel = touch.buttonAppearances[target.appearanceKey()]?.label.orEmpty()
+            CompositionLocalProvider(LocalLayoutDirection provides editorLayoutDirection) {
+                KeyboardButtonEditDialog(
+                    defaultLabel = defaultLabel,
+                    initialLabel = currentLabel,
+                    onSave = { nextLabel ->
+                        onKeyboardButtonLabelChange(target.appearanceKey(), nextLabel)
+                        editingButton = null
+                    },
+                    onRemove = {
+                        onKeyboardButtonRemove(target.id)
+                        editingButton = null
+                    },
+                    onDismiss = { editingButton = null },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardButtonEditDialog(
+    defaultLabel: String,
+    initialLabel: String,
+    onSave: (String) -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var label by remember(initialLabel) { mutableStateOf(initialLabel) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.touch_keyboard_edit_button, defaultLabel)) },
+        text = {
+            OutlinedTextField(
+                value = label,
+                onValueChange = { label = it.filterNot(Char::isISOControl).take(MAX_TOUCH_BUTTON_LABEL_LENGTH) },
+                label = { Text(stringResource(R.string.touch_keyboard_button_label)) },
+                placeholder = { Text(defaultLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(label) }) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onRemove) {
+                    Text(stringResource(R.string.touch_keyboard_remove_key))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun WasdVirtualStick(
+    client: NativeStreamClient,
+    opacity: Float,
+    diameter: Dp,
+    mode: TouchJoystickMode,
+    deadZone: Float,
+) {
+    var wDown by remember { mutableStateOf(false) }
+    var aDown by remember { mutableStateOf(false) }
+    var sDown by remember { mutableStateOf(false) }
+    var dDown by remember { mutableStateOf(false) }
+    fun syncKey(keyCode: Int, pressed: Boolean, current: Boolean): Boolean {
+        if (pressed != current) client.setVirtualKey(keyCode, pressed)
+        return pressed
+    }
+    DisposableEffect(client) {
+        onDispose {
+            if (wDown) client.setVirtualKey(KeyEvent.KEYCODE_W, false)
+            if (aDown) client.setVirtualKey(KeyEvent.KEYCODE_A, false)
+            if (sDown) client.setVirtualKey(KeyEvent.KEYCODE_S, false)
+            if (dDown) client.setVirtualKey(KeyEvent.KEYCODE_D, false)
+        }
+    }
+    VirtualStick(
+        label = "WASD",
+        client = client,
+        opacity = opacity,
+        diameter = diameter,
+        mode = mode,
+        deadZone = deadZone,
+    ) { x, y ->
+        val threshold = 0.35f
+        wDown = syncKey(KeyEvent.KEYCODE_W, y < -threshold, wDown)
+        sDown = syncKey(KeyEvent.KEYCODE_S, y > threshold, sDown)
+        aDown = syncKey(KeyEvent.KEYCODE_A, x < -threshold, aDown)
+        dDown = syncKey(KeyEvent.KEYCODE_D, x > threshold, dDown)
+    }
+}
+
+@Composable
+private fun KeyboardOverlayKeyButton(
+    buttonId: String,
+    label: String,
+    option: KeyboardButtonOption,
+    client: NativeStreamClient,
+    opacity: Float,
+    size: Dp,
+    onPressTone: () -> Unit,
+) {
+    val currentOnPressTone by rememberUpdatedState(onPressTone)
+    var pressed by remember { mutableStateOf(false) }
+    val sendState: (Boolean) -> Unit = { down ->
+        option.mouseButton?.let { client.setVirtualMouseButton(it, down) }
+        option.keyCode?.let { client.setVirtualKey(it, down) }
+    }
+    val currentOnPressedChange = rememberUpdatedState<(Boolean) -> Unit> { down ->
+        if (down != pressed) {
+            sendState(down)
+            pressed = down
+            if (down) currentOnPressTone()
+        }
+    }
+    val style = LocalTouchControllerStyle.current
+    val buttonColor = if (style == TouchControllerStyle.V2) Color.Transparent else Color.Black.copy(alpha = opacity * 0.6f)
+    val pressedColor = OpenNowPalette.AccentDefault.copy(alpha = 0.38f)
+    val borderColor = when {
+        pressed -> OpenNowPalette.AccentDefault.copy(alpha = 0.95f)
+        style == TouchControllerStyle.V2 -> Color.White.copy(alpha = opacity * 0.5f)
+        else -> Color.White.copy(alpha = opacity * 0.45f)
+    }
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (pressed) pressedColor else buttonColor)
+            .border(if (pressed) 2.dp else 1.dp, borderColor, CircleShape)
+            .virtualPressInput(client, buttonId, currentOnPressedChange)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = opacity * 0.92f),
+            maxLines = 2,
+            textAlign = TextAlign.Center,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    DisposableEffect(client, buttonId) {
+        onDispose {
+            if (pressed) sendState(false)
         }
     }
 }
@@ -14576,6 +14990,11 @@ private fun TouchControlGroup(
     offsetX: Dp,
     offsetY: Dp,
     onOffsetChange: (Float, Float) -> Unit,
+    minOffsetX: Float = -280f,
+    maxOffsetX: Float = 280f,
+    minOffsetY: Float = -280f,
+    maxOffsetY: Float = 280f,
+    onEditTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -14583,6 +15002,7 @@ private fun TouchControlGroup(
     val currentOffsetX by rememberUpdatedState(offsetX)
     val currentOffsetY by rememberUpdatedState(offsetY)
     val currentOnOffsetChange by rememberUpdatedState(onOffsetChange)
+    val currentOnEditTap by rememberUpdatedState(onEditTap)
     Box(
         modifier
             .offset(x = offsetX, y = offsetY)
@@ -14606,14 +15026,19 @@ private fun TouchControlGroup(
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f), RoundedCornerShape(18.dp))
-                    .pointerInput(Unit) {
+                    .pointerInput(onEditTap != null) {
+                        if (onEditTap != null) {
+                            detectTapGestures { currentOnEditTap?.invoke() }
+                        }
+                    }
+                    .pointerInput(minOffsetX, maxOffsetX, minOffsetY, maxOffsetY) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val deltaXDp = with(density) { dragAmount.x.toDp().value }
                             val deltaYDp = with(density) { dragAmount.y.toDp().value }
                             currentOnOffsetChange(
-                                (currentOffsetX.value + deltaXDp).coerceIn(-280f, 280f),
-                                (currentOffsetY.value + deltaYDp).coerceIn(-280f, 280f),
+                                (currentOffsetX.value + deltaXDp).coerceIn(minOffsetX, maxOffsetX),
+                                (currentOffsetY.value + deltaYDp).coerceIn(minOffsetY, maxOffsetY),
                             )
                         }
                     },

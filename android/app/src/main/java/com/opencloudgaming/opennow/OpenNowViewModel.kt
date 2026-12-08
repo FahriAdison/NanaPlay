@@ -512,7 +512,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             val recommendation = recommendedAndroidStreamProfile(getApplication(), codecReport)
             deviceRecommendation = recommendation
             val currentSettings = settingsStore.settings.value
-            val recommendedStream = recommendation.stream.withMicrophoneSettingsFrom(currentSettings.stream)
+            val recommendedStream = recommendation.stream.withUserStreamOptionsFrom(currentSettings.stream)
             if (
                 currentSettings.streamPreset == StreamPreset.Recommended &&
                 currentSettings.stream != recommendedStream
@@ -1425,7 +1425,31 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateSettings(next: AppSettings) {
-        settingsStore.replace(next)
+        settingsStore.update { current -> next.copy(gameTouchLayouts = current.gameTouchLayouts) }
+    }
+
+    internal fun createGameTouchLayout(gameKey: String, name: String) {
+        settingsStore.update { it.createGameTouchLayout(gameKey, name) }
+    }
+
+    internal fun addGameTouchLayout(gameKey: String, name: String, controls: AndroidTouchSettings) {
+        settingsStore.update { it.addGameTouchLayout(gameKey, name, controls) }
+    }
+
+    internal fun selectGameTouchLayout(gameKey: String, layoutId: String?) {
+        settingsStore.update { it.selectGameTouchLayout(gameKey, layoutId) }
+    }
+
+    internal fun deleteGameTouchLayout(gameKey: String, layoutId: String) {
+        settingsStore.update { it.deleteGameTouchLayout(gameKey, layoutId) }
+    }
+
+    internal fun updateTouchLayout(
+        gameKey: String?,
+        layoutId: String?,
+        transform: (AndroidTouchSettings) -> AndroidTouchSettings,
+    ) {
+        settingsStore.update { it.updateTouchLayout(gameKey, layoutId, transform) }
     }
 
     /**
@@ -1731,6 +1755,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateGameLanguage(language: String) {
+        settingsStore.update { current -> current.copy(stream = current.stream.copy(gameLanguage = language)) }
+    }
+
     fun updateStreamSettings(transform: (StreamSettings) -> StreamSettings) {
         val snapshot = state.value
         settingsStore.update {
@@ -1751,7 +1779,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     .withoutExperimentalTransportRequests()
             } else {
                 settings.stream.applyingStreamPreset(preset)
-            }).withMicrophoneSettingsFrom(settings.stream)
+            }).withUserStreamOptionsFrom(settings.stream)
             settings.copy(
                 streamPreset = preset,
                 stream = presetStream
@@ -3608,7 +3636,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             snapshot.activeStreamSettings?.let { active ->
                 appendLine("active.resolution=${active.resolution} fps=${active.fps} codec=${active.codec} bitrate=${active.maxBitrateMbps}")
             }
-            appendLine("input.keyboardLayout=${snapshot.settings.stream.keyboardLayout} touch=${snapshot.settings.androidTouch}")
+            val activeTouchLayout = snapshot.settings.gameTouchLayouts[snapshot.streamGame?.touchLayoutKey()]?.selected
+            val activeTouch = snapshot.settings.touchSettingsFor(activeTouchLayout)
+            appendLine("input.keyboardLayout=${snapshot.settings.stream.keyboardLayout} touch=$activeTouch")
             appendLine("codec.native=${codecReport?.nativeRuntimeSummary.orEmpty()} lowPower=${codecReport?.lowPowerGpuProfile} constrained=${codecReport?.constrainedRuntimeProfile} tv=${codecReport?.androidTvProfile}")
             appendLine("device.runtime=${AndroidRuntimeDiagnostics.snapshot(getApplication()).debugSummary()}")
             appendLine("stream.runtime.latest=${latestStreamRuntimeStats?.debugSummary(System.currentTimeMillis()) ?: "empty"}")

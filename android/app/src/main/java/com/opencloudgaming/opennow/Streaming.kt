@@ -5013,6 +5013,15 @@ class NativeStreamClient(
         return sendMouseButton(button = 1, pressed = pressed, source = "touch mouse")
     }
 
+    fun setVirtualKey(keyCode: Int, pressed: Boolean): Boolean {
+        val payload = InputEncoder.mapKeyboardPayload(keyCode = keyCode, unicode = 0, scanCode = 0, timestampUs = 0L)
+            ?: return false
+        return sendKeyboardPayload(payload, isDown = pressed)
+    }
+
+    fun setVirtualMouseButton(button: Int, pressed: Boolean): Boolean =
+        sendMouseButton(button = button, pressed = pressed, source = "touch keyboard overlay")
+
     private fun sendMouseButton(button: Int, pressed: Boolean, source: String): Boolean {
         val packet = inputEncoder.encodeMouseButton(
             if (pressed) InputEncoder.INPUT_MOUSE_BUTTON_DOWN else InputEncoder.INPUT_MOUSE_BUTTON_UP,

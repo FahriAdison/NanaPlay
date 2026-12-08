@@ -422,6 +422,33 @@ internal fun StreamSettings.normalizedStreamForAndroid(): StreamSettings =
             streamSharpeningAmount = streamSharpeningAmount.coerceIn(0f, 1f),
         )
 
+internal fun AndroidTouchSettings.normalizedTouchControls(): AndroidTouchSettings = copy(
+    opacity = opacity.coerceIn(0.15f, 1f),
+    scale = scale.coerceIn(0.6f, 1.4f),
+    buttonScale = buttonScale.coerceIn(0.65f, 1.5f),
+    stickScale = stickScale.coerceIn(0.65f, 1.5f),
+    joystickDeadZone = joystickDeadZone.coerceIn(0f, 0.3f),
+    edgePaddingDp = edgePaddingDp.coerceIn(0f, 72f),
+    bottomPaddingDp = bottomPaddingDp.coerceIn(0f, 120f),
+    leftOffsetXDp = leftOffsetXDp.coerceIn(-220f, 220f),
+    leftOffsetYDp = leftOffsetYDp.coerceIn(-160f, 160f),
+    rightOffsetXDp = rightOffsetXDp.coerceIn(-220f, 220f),
+    rightOffsetYDp = rightOffsetYDp.coerceIn(-160f, 160f),
+    nativeTouchScrollScale = nativeTouchScrollScale.coerceIn(0.25f, 2.0f),
+    nativeTouchJitterThresholdDp = nativeTouchJitterThresholdDp.coerceIn(0f, 24f),
+    keyboardButtons = normalizeKeyboardOverlayButtons(keyboardButtons),
+    buttonAppearances = buttonAppearances
+        .mapValues { (_, appearance) -> appearance.normalized() }
+        .filterValues { it != TouchButtonAppearance() },
+    offsets = offsets.mapValues { (key, offset) ->
+        val limit = if (key.startsWith("kbd_")) 1600f else 320f
+        TouchOffset(
+            x = offset.x.coerceIn(-limit, limit),
+            y = offset.y.coerceIn(-limit, limit),
+        )
+    },
+)
+
 internal fun AppSettings.normalizedForAndroid(): AppSettings {
         return copy(
             stream = stream.normalizedStreamForAndroid(),
@@ -429,25 +456,7 @@ internal fun AppSettings.normalizedForAndroid(): AppSettings {
                 override.normalizedStreamForAndroid()
             },
             posterSizeScale = posterSizeScale.coerceIn(MIN_GAME_CARD_SCALE, MAX_GAME_CARD_SCALE),
-            androidTouch = androidTouch.copy(
-                opacity = androidTouch.opacity.coerceIn(0.15f, 1f),
-                scale = androidTouch.scale.coerceIn(0.6f, 1.4f),
-                buttonScale = androidTouch.buttonScale.coerceIn(0.65f, 1.5f),
-                stickScale = androidTouch.stickScale.coerceIn(0.65f, 1.5f),
-                joystickDeadZone = androidTouch.joystickDeadZone.coerceIn(0f, 0.3f),
-                edgePaddingDp = androidTouch.edgePaddingDp.coerceIn(0f, 72f),
-                bottomPaddingDp = androidTouch.bottomPaddingDp.coerceIn(0f, 120f),
-                leftOffsetXDp = androidTouch.leftOffsetXDp.coerceIn(-220f, 220f),
-                leftOffsetYDp = androidTouch.leftOffsetYDp.coerceIn(-160f, 160f),
-                rightOffsetXDp = androidTouch.rightOffsetXDp.coerceIn(-220f, 220f),
-                rightOffsetYDp = androidTouch.rightOffsetYDp.coerceIn(-160f, 160f),
-                offsets = androidTouch.offsets.mapValues { (_, offset) ->
-                    TouchOffset(
-                        x = offset.x.coerceIn(-320f, 320f),
-                        y = offset.y.coerceIn(-320f, 320f)
-                    )
-                },
-            ),
+            androidTouch = androidTouch.normalizedTouchControls(),
             streamIntroMusic = streamIntroMusic,
             queueReadyMusic = queueReadyMusic,
             legacyCropStreamToFill = false,
@@ -458,7 +467,7 @@ internal fun AppSettings.normalizedForAndroid(): AppSettings {
             tvLayoutProfileVersion = tvLayoutProfileVersion.coerceAtLeast(0),
             controllerUiSounds = controllerUiSounds,
             autoFullScreen = true,
-        )
+        ).normalizingGameTouchLayouts()
 }
 
 class AuthStore(context: Context) {

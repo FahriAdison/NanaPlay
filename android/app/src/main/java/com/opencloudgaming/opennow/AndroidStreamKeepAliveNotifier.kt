@@ -1,4 +1,5 @@
 package com.opencloudgaming.opennow
+import androidx.core.app.ServiceCompat
 import com.papahchan.nanaplay.R
 
 import android.app.Notification
@@ -98,15 +99,11 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
 
     fun cancel() {
         if (!serviceStartRequested && cancellationApplied) return
-        val intent = Intent(appContext, AndroidStreamKeepAliveService::class.java).apply {
-            action = STREAM_SERVICE_ACTION_STOP
-        }
         runCatching {
-            if (serviceStartRequested) {
-                appContext.startService(intent)
-            } else {
-                appContext.stopService(intent)
-            }
+            // F-18 parity with the queue notifier: stopService() works from the background
+            // on Android 12+; startService() is rejected (BackgroundServiceStartNotAllowed)
+            // and would leave the foreground service + wake lock running for hours.
+            appContext.stopService(Intent(appContext, AndroidStreamKeepAliveService::class.java))
         }.onFailure { error ->
             Log.w(STREAM_SERVICE_TAG, "Unable to stop stream foreground service", error)
         }
@@ -129,7 +126,7 @@ class AndroidStreamKeepAliveService : Service() {
             when (intent?.action) {
                 STREAM_SERVICE_ACTION_STOP -> {
                     releaseStreamWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf(startId)
                 }
                 STREAM_SERVICE_ACTION_START, null -> {
@@ -145,7 +142,7 @@ class AndroidStreamKeepAliveService : Service() {
                 }
                 else -> {
                     releaseStreamWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf(startId)
                 }
             }
@@ -165,13 +162,13 @@ class AndroidStreamKeepAliveService : Service() {
                 terminateCloudSessionAfterTaskRemoval(shutdownRequest)
                 withContext(Dispatchers.Main.immediate) {
                     releaseStreamWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
             }
         } else if (shutdownRequest == null) {
             releaseStreamWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
         super.onTaskRemoved(rootIntent)

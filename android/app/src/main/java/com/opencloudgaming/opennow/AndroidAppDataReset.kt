@@ -47,6 +47,11 @@ private fun getAppDataDir(context: Context): File? =
 
 private fun clearAppDataDirectories(context: Context) {
     val dataDir = getAppDataDir(context)
+    // F-02 (revisit): external dirs (getExternalFilesDir holds opennow_native.xml and
+    // externalCacheDir) are outside dataDir, so they must be deleted on every reset,
+    // not only when dataDir is empty (it never is).
+    deleteAppDataPath(context.getExternalFilesDir(null))
+    deleteAppDataPath(context.externalCacheDir)
     val children = dataDir?.listFiles().orEmpty()
     if (children.isEmpty()) {
         deleteKnownAppDataDirectories(context)

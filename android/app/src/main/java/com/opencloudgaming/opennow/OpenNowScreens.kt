@@ -14342,45 +14342,49 @@ private fun BoxScope.KeyboardTouchControls(
         }
     }
     touch.keyboardButtons.forEachIndexed { index, button ->
-        val option = keyboardButtonOption(button.actionId) ?: return@forEachIndexed
-        val appearance = touch.buttonAppearances[button.appearanceKey()] ?: TouchButtonAppearance()
-        val buttonSize = (baseButtonSize * appearance.scale).coerceIn(36.dp, 96.dp)
-        val availableX = (viewportWidth.value - buttonSize.value).coerceAtLeast(0f)
-        val availableY = (viewportHeight.value - buttonSize.value).coerceAtLeast(0f)
-        val offset = keyboardButtonViewportOffset(
-            index = button.layoutIndex.takeIf { it >= 0 } ?: index,
-            storedOffset = getStoredOffset(button.positionKey()),
-            relativePosition = button.relativePosition,
-            spacingDp = baseButtonSize.value + gap.value,
-            buttonSizeDp = buttonSize.value,
-            viewportWidthDp = viewportWidth.value,
-            viewportHeightDp = viewportHeight.value,
-        )
-        val label = appearance.label.takeIf { it.isNotBlank() } ?: option.capLabel
-        TouchControlGroup(
-            id = "kbd-${button.id}",
-            layoutEditing = layoutEditing,
-            offsetX = offset.x.dp,
-            offsetY = offset.y.dp,
-            minOffsetX = -availableX,
-            maxOffsetX = 0f,
-            minOffsetY = -availableY,
-            maxOffsetY = 0f,
-            onOffsetChange = { x, y -> onLocalOffsetChange(button.positionKey(), x, y) },
-            onEditTap = { editingButton = button },
-            modifier = Modifier.align(Alignment.BottomEnd),
-        ) {
-            KeyboardOverlayKeyButton(
-                buttonId = button.id,
-                label = label,
-                option = option,
-                client = client,
-                opacity = touch.opacity,
-                size = buttonSize,
-                onPressTone = onButtonTone,
+        // key() ties remember state to the button identity, not its list position,
+        // so removing a middle button can't swap pressed-state between neighbours.
+        key(button.id) {
+            val option = keyboardButtonOption(button.actionId) ?: return@forEachIndexed
+            val appearance = touch.buttonAppearances[button.appearanceKey()] ?: TouchButtonAppearance()
+            val buttonSize = (baseButtonSize * appearance.scale).coerceIn(36.dp, 96.dp)
+            val availableX = (viewportWidth.value - buttonSize.value).coerceAtLeast(0f)
+            val availableY = (viewportHeight.value - buttonSize.value).coerceAtLeast(0f)
+            val offset = keyboardButtonViewportOffset(
+                index = button.layoutIndex.takeIf { it >= 0 } ?: index,
+                storedOffset = getStoredOffset(button.positionKey()),
+                relativePosition = button.relativePosition,
+                spacingDp = baseButtonSize.value + gap.value,
+                buttonSizeDp = buttonSize.value,
+                viewportWidthDp = viewportWidth.value,
+                viewportHeightDp = viewportHeight.value,
             )
-        }
+            val label = appearance.label.takeIf { it.isNotBlank() } ?: option.capLabel
+            TouchControlGroup(
+                id = "kbd-${button.id}",
+                layoutEditing = layoutEditing,
+                offsetX = offset.x.dp,
+                offsetY = offset.y.dp,
+                minOffsetX = -availableX,
+                maxOffsetX = 0f,
+                minOffsetY = -availableY,
+                maxOffsetY = 0f,
+                onOffsetChange = { x, y -> onLocalOffsetChange(button.positionKey(), x, y) },
+                onEditTap = { editingButton = button },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            ) {
+                KeyboardOverlayKeyButton(
+                    buttonId = button.id,
+                    label = label,
+                    option = option,
+                    client = client,
+                    opacity = touch.opacity,
+                    size = buttonSize,
+                    onPressTone = onButtonTone,
+                )
+            }        }
     }
+
     editingButton?.let { target ->
         if (layoutEditing) {
             val defaultLabel = keyboardButtonOption(target.actionId)?.capLabel ?: target.actionId

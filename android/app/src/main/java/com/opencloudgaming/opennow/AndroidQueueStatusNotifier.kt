@@ -1,4 +1,5 @@
 package com.opencloudgaming.opennow
+import androidx.core.app.ServiceCompat
 import com.papahchan.nanaplay.R
 
 import android.Manifest
@@ -154,7 +155,7 @@ class AndroidQueueStatusService : Service() {
                 }
                 else -> {
                     startQueueForeground("NanaPlay", getString(R.string.notif_queue_channel_name))
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf(startId)
                 }
             }
@@ -167,7 +168,7 @@ class AndroidQueueStatusService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(QUEUE_SERVICE_TAG, "Queue foreground service timed out startId=$startId type=$fgsType; stopping")
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

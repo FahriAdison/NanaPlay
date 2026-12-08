@@ -3951,10 +3951,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         libraryGames = mergedLibrary.ifEmpty { it.libraryGames },
                     )
                 }
-                // Drop per-game overrides for games no longer in the catalog.
-                runCatching {
-                    settingsStore.prunePerGameSettings(result.games.map { it.id }.toSet())
-                }
+                // Do NOT prune per-game overrides here: result.games is a bounded page
+                // (maxPages * 120, or 120 on TV) and a filtered/search subset, not the
+                // full catalog — pruning would silently delete user overrides for games
+                // outside this page. Orphaned overrides are harmless (checked on launch).
             }.onFailure { error ->
                 if (error is CancellationException) return@onFailure
                 _state.update { it.copy(error = if (cachedCatalog != null) null else error.message ?: "Catalog refresh failed", loadingGames = false) }

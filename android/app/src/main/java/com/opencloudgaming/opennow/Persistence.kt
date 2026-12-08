@@ -481,32 +481,48 @@ class AuthStore(context: Context) {
     private val _state = MutableStateFlow(loadAndMigrate(context))
     val state: StateFlow<PersistedAuthState> = _state
 
+    private fun createEncrypted(appContext: Context, legacy: SharedPreferences): SharedPreferences {
+        val masterKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        val encrypted = EncryptedSharedPreferences.create(
+            appContext,
+            "${SECURE_STORE_NAME}_enc",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+        // One-time migration from the old plaintext file.
+        if (!encrypted.contains(KEY_AUTH) && legacy.contains(KEY_AUTH)) {
+            encrypted.edit().putString(KEY_AUTH, legacy.getString(KEY_AUTH, null)).apply()
+        }
+        if (!encrypted.contains(KEY_DEVICE_ID) && legacy.contains(KEY_DEVICE_ID)) {
+            encrypted.edit().putString(KEY_DEVICE_ID, legacy.getString(KEY_DEVICE_ID, null)).apply()
+        }
+        // Drop the plaintext originals only after the encrypted copies exist.
+        if (encrypted.contains(KEY_AUTH)) legacy.edit().remove(KEY_AUTH).apply()
+        if (encrypted.contains(KEY_DEVICE_ID)) legacy.edit().remove(KEY_DEVICE_ID).apply()
+        return encrypted
+    }
+
     private fun createSecurePrefs(appContext: Context): SharedPreferences? {
         val legacy = appContext.getSharedPreferences(SECURE_STORE_NAME, Context.MODE_PRIVATE)
         return try {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val encrypted = EncryptedSharedPreferences.create(
-                appContext,
-                "${SECURE_STORE_NAME}_enc",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-            // One-time migration from the old plaintext file.
-            if (!encrypted.contains(KEY_AUTH) && legacy.contains(KEY_AUTH)) {
-                encrypted.edit().putString(KEY_AUTH, legacy.getString(KEY_AUTH, null)).apply()
-            }
-            if (!encrypted.contains(KEY_DEVICE_ID) && legacy.contains(KEY_DEVICE_ID)) {
-                encrypted.edit().putString(KEY_DEVICE_ID, legacy.getString(KEY_DEVICE_ID, null)).apply()
-            }
-            // Drop the plaintext originals only after the encrypted copies exist.
-            if (encrypted.contains(KEY_AUTH)) legacy.edit().remove(KEY_AUTH).apply()
-            if (encrypted.contains(KEY_DEVICE_ID)) legacy.edit().remove(KEY_DEVICE_ID).apply()
-            encrypted
+            createEncrypted(appContext, legacy)
         } catch (t: Throwable) {
-            android.util.Log.e("AuthStore", "Encrypted prefs unavailable; failing closed and clearing stored auth tokens", t)
+            // OEM Keystore corruption (MIUI/HyperOS, some OS upgrades) leaves the encrypted
+            // prefs file unreadable forever — delete it and retry once before failing closed.
+            android.util.Log.e("AuthStore", "Encrypted prefs unavailable; clearing stored auth tokens", t)
+            runCatching {
+                appContext.deleteSharedPreferences("${SECURE_STORE_NAME}_enc")
+            }.onFailure {
+                runCatching {
+                    java.io.File(appContext.applicationInfo.dataDir, "shared_prefs/${SECURE_STORE_NAME}_enc.xml").delete()
+                }
+            }
+            val retried = runCatching { createEncrypted(appContext, legacy) }.getOrNull()
+            if (retried != null) return retried
+            android.util.Log.e("AuthStore", "Encrypted prefs still failing; failing closed")
             runCatching { legacy.edit().remove(KEY_AUTH).commit() }
             runCatching { ExternalPrefs.get(appContext, STORE_NAME).edit().remove(KEY_AUTH).commit() }
             null

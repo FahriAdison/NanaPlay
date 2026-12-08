@@ -1060,11 +1060,10 @@ internal class OverlayShortcutTracker(
                     client?.dispatchKey(event)
                     return true
                 }
-                val savedDown = pendingSingleDown
+                // 1.0.117 regression fix: DOWN is already forwarded immediately in
+                // ACTION_DOWN, so only the UP event goes out here — resending the saved
+                // DOWN produced DOWN,DOWN,UP (pause menu flicker in some games).
                 pendingSingleDown = null
-                if (savedDown != null) {
-                    client?.dispatchKey(savedDown)
-                }
                 client?.dispatchKey(event)
                 return true
             }

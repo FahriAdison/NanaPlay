@@ -162,7 +162,7 @@ class AndroidStreamKeepAliveService : Service() {
                 terminateCloudSessionAfterTaskRemoval(shutdownRequest)
                 withContext(Dispatchers.Main.immediate) {
                     releaseStreamWakeLock()
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this@AndroidStreamKeepAliveService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
             }

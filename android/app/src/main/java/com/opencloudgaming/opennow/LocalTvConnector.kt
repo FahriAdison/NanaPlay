@@ -93,6 +93,8 @@ internal class LocalTvConnector {
     private val recentRequestIds = Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile private var phoneTarget: PhoneTarget? = null
 
+    private val hostingStarting = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun startHosting() {
         if (serverSocket != null) return
         _state.value = _state.value.copy(busy = true, error = null, connectedTvName = null)

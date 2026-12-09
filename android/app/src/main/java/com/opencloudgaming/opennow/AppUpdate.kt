@@ -561,7 +561,7 @@ class AndroidAppUpdater(
         // APK Signature Scheme v2/v3 signers are not visible as META-INF entries;
         // on API 29+ ask the package manager for the archive's signing certificates.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val archiveInfo = pm.getPackageArchiveInfo(
+            val archiveInfo = appContext.packageManager.getPackageArchiveInfo(
                 apk.absolutePath,
                 PackageManager.GET_SIGNING_CERTIFICATES,
             )

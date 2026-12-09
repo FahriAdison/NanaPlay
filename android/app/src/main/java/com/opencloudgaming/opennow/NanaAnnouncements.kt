@@ -39,11 +39,6 @@ object NanaAnnouncements {
         "2026-10-12-update-break",
     )
 
-    // Share the application-wide client (single connection pool + dispatcher) —
-    // defaultHttpClient() here created a second pool despite the old comment.
-    private val http: okhttp3.OkHttpClient
-        get() = (appContext as? OpenNowApplication)?.httpClient ?: defaultHttpClient()
-
     /**
      * SimpleDateFormat is not thread-safe, so a fresh instance is created per
      * call (isExpired runs on Dispatchers.IO and this is a shared singleton).
@@ -58,7 +53,7 @@ object NanaAnnouncements {
      * Fetch announcements, keeping only ones that are unread and unexpired.
      * Returns empty list on any failure — never throws.
      */
-    suspend fun fetchActive(dismissedIds: Set<String>): List<NanaAnnouncement> =
+    suspend fun fetchActive(http: okhttp3.OkHttpClient, dismissedIds: Set<String>): List<NanaAnnouncement> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder()

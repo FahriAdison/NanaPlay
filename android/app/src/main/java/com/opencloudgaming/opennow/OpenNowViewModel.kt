@@ -430,7 +430,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         announcementsChecked = true
         viewModelScope.launch {
             val dismissed = settingsStore.settings.value.dismissedAnnouncementIds
-            val active = NanaAnnouncements.fetchActive(dismissed)
+            val http = (getApplication<Application>() as? OpenNowApplication)?.httpClient
+                ?: return@launch
+            val active = NanaAnnouncements.fetchActive(http, dismissed)
             if (active.isNotEmpty()) {
                 _state.update { it.copy(pendingAnnouncements = active) }
             }

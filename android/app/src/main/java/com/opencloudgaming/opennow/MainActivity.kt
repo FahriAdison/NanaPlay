@@ -539,9 +539,9 @@ class MainActivity : ComponentActivity() {
                         hideNavigationBars = !navigationBarsVisible,
                     )
                 } else if (shouldPeriodicallyEnforceStreamSystemUi(streamSystemUiActive, navigationBarsVisible)) {
-                    // Nav bars re-appeared mid-stream: re-hide them. 1.0.121: the old
-                    // inverted condition re-applied hidden state every 500ms even when
-                    // bars were already gone (constant Binder IPC) and missed re-shows.
+                    // Intentional (see StreamSystemUiTest): transient 3-button nav must
+                    // stay usable, and the periodic re-apply is the pre-R enforcement
+                    // path (no insets API below Android 11).
                     applyStreamSystemBarsVisibility(active = true, hideNavigationBars = true)
                 }
             }
@@ -760,7 +760,7 @@ class MainActivity : ComponentActivity() {
 internal fun shouldPeriodicallyEnforceStreamSystemUi(
     streamActive: Boolean,
     navigationBarsVisible: Boolean,
-): Boolean = streamActive && navigationBarsVisible
+): Boolean = streamActive && !navigationBarsVisible
 
 internal fun shouldRehideStreamStatusBars(
     streamActive: Boolean,

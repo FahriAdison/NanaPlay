@@ -140,6 +140,10 @@ internal class AndroidAuthRefreshWorker(
                 Result.success()
             }
         }.getOrElse { error ->
+            if (error is kotlinx.coroutines.CancellationException) {
+                // Worker cancelled by WorkManager: not a refresh failure — never retry() on it.
+                throw error
+            }
             if (isPermanentRefreshFailure(error)) {
                 // The refresh token is dead (revoked/expired/invalid_grant): retrying every
                 // 15 minutes forever will never succeed. Stop the worker and flag the app

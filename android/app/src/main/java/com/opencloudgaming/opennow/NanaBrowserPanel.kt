@@ -154,6 +154,22 @@ fun NanaBrowserPanel(
             onDispose { }
         }
 
+        // Also pause/resume with the Activity lifecycle (app backgrounded, not minimized):
+        // heavy pages kept burning CPU while NanaPlay was in the background.
+        val browserLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(browserLifecycleOwner, minimized) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                val wv = webViewRef
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> wv?.onPause()
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> if (!minimized) wv?.onResume()
+                    else -> Unit
+                }
+            }
+            browserLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { browserLifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
         Surface(
             modifier = Modifier
                 .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
@@ -389,6 +405,9 @@ fun NanaBrowserPanel(
                             webViewRef?.apply {
                                 stopLoading()
                                 onPause()
+                                // Detach from the hierarchy before destroy() — destroying an
+                                // attached WebView trips a crash on some Android System WebView builds.
+                                (parent as? android.view.ViewGroup)?.removeView(this)
                                 removeAllViews()
                                 destroy()
                             }

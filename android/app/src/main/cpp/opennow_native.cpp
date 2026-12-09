@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/types.h>
+#include <atomic>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
@@ -158,13 +159,18 @@ static void writeNativeCrashReport(int sig, void *faultAddr) {
 }
 
 static void nativeCrashSignalHandler(int sig, siginfo_t *info, void *ucontext) {
-    void *faultAddr = (info != nullptr) ? info->si_addr : nullptr;
-    writeNativeCrashReport(sig, faultAddr);
-    // Restore the previously installed handler, then re-raise so the process
-    // terminates normally (platform tombstone/debuggerd behaviour preserved).
+    // Restore the previously installed handler FIRST: if writing the report
+    // faults again (stack overflow, corrupt state), the signal goes straight
+    // to the platform handler instead of recursing into this function.
     int idx = signalIndex(sig);
     if (idx >= 0) {
         sigaction(sig, &g_oldActions[idx], nullptr);
+    }
+    // Re-entrancy guard: only the first crashing thread writes a report.
+    static std::atomic_flag g_handlingCrash = ATOMIC_FLAG_INIT;
+    if (!g_handlingCrash.test_and_set(std::memory_order_acq_rel)) {
+        void *faultAddr = (info != nullptr) ? info->si_addr : nullptr;
+        writeNativeCrashReport(sig, faultAddr);
     }
     raise(sig);
 }
@@ -182,8 +188,20 @@ Java_com_opencloudgaming_opennow_NativeCrashReporter_installNativeCrashHandler(J
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = nativeCrashSignalHandler;
-    sa.sa_flags = SA_SIGINFO;
+    // SA_ONSTACK lets the handler run on an alternate stack so a report can
+    // still be written after a stack overflow; SA_RESETHAND avoids handler
+    // loops if the restored handler is unavailable.
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
+
+    static stack_t g_altStack;
+    static char g_altStackMem[SIGSTKSZ * 4];
+    if (g_altStack.ss_sp == nullptr) {
+        g_altStack.ss_sp = g_altStackMem;
+        g_altStack.ss_size = sizeof(g_altStackMem);
+        g_altStack.ss_flags = 0;
+        sigaltstack(&g_altStack, nullptr);
+    }
 
     for (int i = 0; i < g_handledSignalCount; i++) {
         sigaction(g_handledSignals[i], &sa, &g_oldActions[i]);

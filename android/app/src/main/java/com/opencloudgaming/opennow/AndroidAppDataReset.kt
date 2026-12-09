@@ -1,36 +1,24 @@
 package com.opencloudgaming.opennow
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Process
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.io.File
 import kotlin.system.exitProcess
 
 private const val APP_DATA_RESET_LOG_TAG = "NanaPlay.AppDataReset"
-private const val APP_DATA_RESET_RELAUNCH_DELAY_MS = 500L
-private const val APP_DATA_RESET_RELAUNCH_REQUEST_CODE = 1007
 
 internal fun wipeAppDataAndRelaunch(context: Context): Nothing {
     val appContext = context.applicationContext
     val relaunchIntent = buildAppRelaunchIntent(appContext)
-    val relaunchPendingIntent = PendingIntent.getActivity(
-        appContext,
-        APP_DATA_RESET_RELAUNCH_REQUEST_CODE,
-        relaunchIntent,
-        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    val alarmManager = appContext.getSystemService(AlarmManager::class.java)
-    alarmManager?.set(
-        AlarmManager.ELAPSED_REALTIME,
-        SystemClock.elapsedRealtime() + APP_DATA_RESET_RELAUNCH_DELAY_MS,
-        relaunchPendingIntent,
-    )
+    // 1.0.121: launch the new app instance directly instead of via AlarmManager —
+    // Android 10+ Background Activity Launch restrictions block alarm-triggered
+    // activities, leaving the app dead after the reset. The app is in the
+    // foreground here (user tapped reset), so startActivity() is allowed.
     clearAppDataDirectories(appContext)
+    appContext.startActivity(relaunchIntent)
     Process.killProcess(Process.myPid())
     exitProcess(0)
 }

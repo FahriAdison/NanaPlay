@@ -170,13 +170,14 @@ internal fun ConsoleModeScreen(
     val genres = remember(searchedGames) {
         searchedGames.flatMap { it.genres }.map { it.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     }
-    var genreFilter by remember { mutableStateOf<String?>(null) }
+    var genreFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val games = remember(searchedGames, genreFilter) {
         val g = genreFilter
         if (g == null) searchedGames else searchedGames.filter { game -> game.genres.any { it.trim().equals(g, ignoreCase = true) } }
     }
 
-    var selectedIndex by remember { mutableIntStateOf(0) }
+    // rememberSaveable: rotation with the Game Hub open must keep the selected game.
+    var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
     // Game Hub state (1.0.48): press Down to open game details
     // 1.0.50: rememberSaveable so it survives rotation
     var showGameHub by rememberSaveable { mutableStateOf(false) }
@@ -300,8 +301,14 @@ internal fun ConsoleModeScreen(
                 // 1.0.58: blurred-fill — blurred/darkened copy fills the screen
                 // behind the full artwork (see ConsoleModeScreen doc).
                 Box(Modifier.fillMaxSize()) {
+                    // Decode a small thumbnail for the blurred fill — after a 24dp blur
+                    // the result is visually identical but uses a fraction of the GPU memory.
                     AsyncImage(
-                        model = bgUrl,
+                        model = coil3.request.ImageRequest.Builder(context)
+                            .data(bgUrl)
+                            .size(240, 135)
+                            .scale(coil3.size.Scale.FILL)
+                            .build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

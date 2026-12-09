@@ -132,7 +132,7 @@ internal class LocalTvConnector {
                     requestTrustedAccess = _state.value.requestTrustedAccess,
                 )
             }
-        }
+        }.also { hostingStarting.set(false) }
     }
 
     fun stopHosting() {
@@ -401,7 +401,8 @@ internal class LocalTvConnector {
             return STATUS_FORBIDDEN to "Sign-in request expired"
         }
         val requestId = plaintext.substring(firstBreak + 1, secondBreak)
-        if (requestId.isBlank() || !recentRequestIds.add(requestId)) return STATUS_FORBIDDEN to "Sign-in request was already used"
+        // rememberRequestId() also trims the set; the bare add() here leaked unbounded.
+        if (!rememberRequestId(requestId)) return STATUS_FORBIDDEN to "Sign-in request was already used"
         val session = runCatching { OpenNowJson.decodeFromString<AuthSession>(plaintext.substring(secondBreak + 1)) }
             .getOrElse { return STATUS_BAD_REQUEST to "Sign-in data could not be read" }
         if (session.tokens.accessToken.isBlank() || session.user.userId.isBlank() || session.provider.code.isBlank()) {

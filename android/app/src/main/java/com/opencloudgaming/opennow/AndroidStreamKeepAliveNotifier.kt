@@ -111,7 +111,7 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
         activeTitle = null
         activeShutdownRequestJson = null
         cancellationApplied = true
-        appContext.getSystemService(NotificationManager::class.java).cancel(STREAM_NOTIFICATION_ID)
+        appContext.getSystemService(NotificationManager::class.java)?.cancel(STREAM_NOTIFICATION_ID)
     }
 }
 
@@ -220,8 +220,8 @@ class AndroidStreamKeepAliveService : Service() {
     private fun acquireStreamWakeLock() {
         if (streamWakeLock?.isHeld == true) return
         streamWakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NanaPlay:ActiveStream")
-            .apply {
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NanaPlay:ActiveStream")
+            ?.apply {
                 setReferenceCounted(false)
                 acquire(4 * 60 * 60 * 1000L)
             }

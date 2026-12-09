@@ -1,6 +1,6 @@
 import { app, protocol } from "electron";
 import { createReadStream } from "node:fs";
-import { join, resolve, relative } from "node:path";
+import { isAbsolute, join, resolve, relative } from "node:path";
 import { Readable } from "node:stream";
 import { realpath, stat } from "node:fs/promises";
 import { isPlayableVideoFilePath } from "@shared/mediaPlayback";
@@ -59,7 +59,9 @@ export async function resolveTrustedOpenNowMediaPath(rawFp: string): Promise<str
     const allowedRootReal = await realpath(allowedRoot).catch(() => allowedRoot);
     const fpReal = await realpath(fpResolved).catch(() => fpResolved);
     const rel = relative(allowedRootReal, fpReal);
-    if (rel.startsWith("..")) return null;
+    // On Windows a path on another drive yields an absolute rel ("D:\\x") which
+    // doesn't start with ".." — treat any absolute rel as outside the root.
+    if (!rel || rel === ".." || rel.startsWith("..\\") || rel.startsWith("../") || isAbsolute(rel)) return null;
     return fpReal;
   } catch {
     return null;

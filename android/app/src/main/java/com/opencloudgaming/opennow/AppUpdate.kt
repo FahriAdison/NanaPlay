@@ -558,6 +558,19 @@ class AndroidAppUpdater(
      * no certificate could be read (the caller treats that as a verification failure).
      */
     private fun getApkV1SignerStrings(apk: File): List<String> {
+        // APK Signature Scheme v2/v3 signers are not visible as META-INF entries;
+        // on API 29+ ask the package manager for the archive's signing certificates.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val archiveInfo = pm.getPackageArchiveInfo(
+                apk.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES,
+            )
+            val v2v3 = archiveInfo?.signingInfo?.apkContentsSigners
+                ?.map { it.toCharsString() }
+                ?.sorted()
+                .orEmpty()
+            if (v2v3.isNotEmpty()) return v2v3
+        }
         return try {
             JarFile(apk).use { jar ->
                 val certFactory = CertificateFactory.getInstance("X509")
@@ -570,8 +583,10 @@ class AndroidAppUpdater(
                         (name.endsWith(".RSA") || name.endsWith(".DSA") || name.endsWith(".EC"))
                     ) {
                         jar.getInputStream(entry).use { input ->
-                            val cert = certFactory.generateCertificate(input) as X509Certificate
-                            signers.add(Signature(cert.encoded).toCharsString())
+                            // PKCS#7 SignedData may contain a chain; parse all certificates.
+                            certFactory.generateCertificates(input)
+                                .filterIsInstance<X509Certificate>()
+                                .forEach { cert -> signers.add(Signature(cert.encoded).toCharsString()) }
                         }
                     }
                 }
@@ -602,7 +617,7 @@ class AndroidAppUpdater(
         } else {
             @Suppress("DEPRECATION")
             installedInfo.signatures?.map { it.toCharsString() }.orEmpty()
-        }
+        }.sorted()
         if (newSigners.isEmpty() || installedSigners.isEmpty() || newSigners != installedSigners) {
             apk.delete()
             error("Update APK signing certificate does not match the installed app.")

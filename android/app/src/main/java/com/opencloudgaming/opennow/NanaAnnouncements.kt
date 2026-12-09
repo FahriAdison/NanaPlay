@@ -39,9 +39,10 @@ object NanaAnnouncements {
         "2026-10-12-update-break",
     )
 
-    // Reuse the shared client configuration (timeouts, DNS) instead of
-    // maintaining a second connection pool + dispatcher thread set.
-    private val http = defaultHttpClient()
+    // Share the application-wide client (single connection pool + dispatcher) —
+    // defaultHttpClient() here created a second pool despite the old comment.
+    private val http: okhttp3.OkHttpClient
+        get() = (appContext as? OpenNowApplication)?.httpClient ?: defaultHttpClient()
 
     /**
      * SimpleDateFormat is not thread-safe, so a fresh instance is created per

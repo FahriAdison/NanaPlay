@@ -54,7 +54,9 @@ class ExternalPrefs private constructor(context: Context, val name: String) {
     private val lock = Any()
     // Single-thread dispatcher: apply() writes are serialized in submission order
     // (last-write-wins) without blocking the caller.
-    private val writeScope = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
+    // SupervisorJob so one failed write never cancels the scope (a dead scope
+    // would silently stop persisting every later apply()).
+    private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     init {
         val extDir = context.getExternalFilesDir(null)
@@ -493,15 +495,18 @@ class AuthStore(context: Context) {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
         // One-time migration from the old plaintext file.
+        // commit() (not apply()): only drop the plaintext copy after the encrypted
+        // copy is confirmed on disk, or a crash in between loses the credentials.
         if (!encrypted.contains(KEY_AUTH) && legacy.contains(KEY_AUTH)) {
-            encrypted.edit().putString(KEY_AUTH, legacy.getString(KEY_AUTH, null)).apply()
+            if (encrypted.edit().putString(KEY_AUTH, legacy.getString(KEY_AUTH, null)).commit()) {
+                legacy.edit().remove(KEY_AUTH).apply()
+            }
         }
         if (!encrypted.contains(KEY_DEVICE_ID) && legacy.contains(KEY_DEVICE_ID)) {
-            encrypted.edit().putString(KEY_DEVICE_ID, legacy.getString(KEY_DEVICE_ID, null)).apply()
+            if (encrypted.edit().putString(KEY_DEVICE_ID, legacy.getString(KEY_DEVICE_ID, null)).commit()) {
+                legacy.edit().remove(KEY_DEVICE_ID).apply()
+            }
         }
-        // Drop the plaintext originals only after the encrypted copies exist.
-        if (encrypted.contains(KEY_AUTH)) legacy.edit().remove(KEY_AUTH).apply()
-        if (encrypted.contains(KEY_DEVICE_ID)) legacy.edit().remove(KEY_DEVICE_ID).apply()
         return encrypted
     }
 

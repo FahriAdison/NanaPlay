@@ -97,8 +97,8 @@ Same GeForce NOW streaming core as OpenNOW — a different experience on top:
 
 **Play your way**
 - **Console Mode** — PS5-style interface: game artwork backdrops, horizontal card strips, D-pad navigation, immersive fullscreen landscape and portrait layouts.
-- **Custom touch layout** — drag buttons and sticks anywhere in edit mode, lock the layout to prevent accidents, reset with confirmation.
-- **Quick Bar** — floating in-stream menu for screenshots, recording, the floating browser, music, keyboard, and touch-control toggles.
+- **Custom touch layout** — drag buttons and sticks anywhere in edit mode, lock the layout to prevent accidents, reset with confirmation, per-game layouts with shareable export codes.
+- **Quick Bar** — floating in-stream menu for screenshots, recording, the floating browser, keyboard, and touch-control toggles.
 - **Custom overlay shortcut** — remap the overlay trigger (START/SELECT, Guide, L1+R1, L3+R3…) with adjustable hold timing.
 
 **Built for real networks**
@@ -107,9 +107,11 @@ Same GeForce NOW streaming core as OpenNOW — a different experience on top:
 - **Adaptive network adjustment** — automatic quality/latency tuning based on measured conditions.
 
 **Extras**
-- **Music player** — local files plus online streaming, with notification and lock-screen controls; works outside and inside the stream.
 - **Floating browser** — lightweight WebView over the stream for maps and guides.
 - **Stream recording & screenshots** — record to MP4, capture PNGs.
+- **Stream stats overlay** — FPS, ping, bitrate, battery, session time remaining, and more, right in the status bar.
+- **AI HUD generator** — on-device (Gemini Nano, Android 9+) suggestion of a touch HUD layout for the game you're playing.
+- **Keyboard & mouse touch mode** — virtual WASD stick and keyboard overlay for games without native touch support.
 - **Low-latency audio toggle**, **maintenance/patching banners** with pre-play confirmation, in-app announcements.
 
 ---
@@ -131,7 +133,7 @@ SHA-256: EF:0A:A2:68:4A:45:F5:3C:4E:98:C7:7E:B1:AB:E8:01:53:7A:DB:BA:81:77:30:B6
 ```
 
 ```bash
-apksigner verify --print-certs NanaPlay-1.0.106.apk
+apksigner verify --print-certs NanaPlay-1.0.120.apk
 ```
 
 If the fingerprint does not match, do not install the file — get the APK from the Releases page above.
@@ -180,7 +182,7 @@ Repository layout:
 ├── android/                  # Android app (Kotlin + Jetpack Compose)
 │   └── app/src/main/
 │       ├── java/com/opencloudgaming/opennow/
-│       │   ├── Nana*.kt      # NanaPlay features (music, browser, announcements…)
+│       │   ├── Nana*.kt      # NanaPlay features (browser, announcements…)
 │       │   └── OpenNow*.kt   # Upstream base (streaming, queue, auth…)
 │       └── res/              # Resources
 ├── announcements.json        # In-app announcement feed
@@ -196,6 +198,13 @@ Repository layout:
 
 | Version | Highlights |
 |---------|------------|
+| 1.0.120 | Hardening pass: Android 6 crash fix, wake-lock leak on Android 12+, release-build native crash reporter re-enabled, corrupt-Keystore login recovery, per-game settings no longer pruned, START double-press regression fixed |
+| 1.0.119 | Per-game touch layouts with shareable codes (NP1:), AI HUD generator (Gemini Nano, Android 9+), keyboard & mouse touch mode |
+| 1.0.118 | Session time remaining in the stream stats bar |
+| 1.0.117 | Gamepad START responsiveness fix |
+| 1.0.116 | Store 401 fix (catalog auth token) |
+| 1.0.114 | External mouse fix: smoother deltas, pointer capture re-acquired, IME keyboard bar clipping |
+| 1.0.113 | Music player removed (leaner APK, ~1.4 MB smaller) |
 | 1.0.106 | Launch identity diagnostics; retry selected video profile on first video-offer timeout; CloudMatch launch-mode headers |
 | 1.0.105 | Queue retry no longer races the session stop (no more false "Active session found") |
 | 1.0.80 | Fixed touch-layout edits being wiped when dragging the quick bar, keyboard bar, or control panel |
@@ -211,8 +220,8 @@ Full history: [Releases](https://github.com/FahriAdison/NanaPlay/releases).
 
 ## Roadmap
 
-- Music player hardening pass
-- Per-game settings memory
+- Split the larger source files into focused modules (streaming, screens, view model)
+- In-repo Android CI (compile + unit tests on every push)
 - Smarter low-power Stream warning (no more false alarms on wide 720p)
 - "Tombol Bebas" — free-place keyboard overlay
 
@@ -246,7 +255,7 @@ NanaPlay is free and open-source, built in spare time with the community. If it 
 
 - **Upstream:** [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) by [Zortos](https://github.com/OpenCloudGaming) — the foundation of everything here. Android contributions by [Kief5555](https://github.com/Kief5555).
 - **Recode & redesign:** [Papah Chan](https://github.com/FahriAdison)
-- **Online music:** [JioSaavn](https://www.jiosaavn.com) catalog via the ShnwazDev public API wrapper (based on [sumitkolhe/jiosaavn-api](https://github.com/sumitkolhe/jiosaavn-api), MIT).
+- **On-device AI HUD:** Google ML Kit Generative AI APIs (Gemini Nano)
 
 ## Disclaimer
 

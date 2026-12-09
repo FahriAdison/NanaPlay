@@ -1,0 +1,147 @@
+From 6e76bd60ffe59966e5cd16255e5297d9225da277 Mon Sep 17 00:00:00 2001
+From: Kiefer <kieferlin1001@gmail.com>
+Date: Sun, 22 Nov 2026 11:28:40 -0700
+Subject: [PATCH] Reconnect signaling when retrying a WebRTC seat
+
+Refs #1457
+---
+ docs/core-protocol.md                          | 10 +++++-----
+ native/opennow-core/src/cloudmatch.rs          | 11 ++++++++++-
+ native/opennow-core/src/gfn.rs                 |  9 ++++++---
+ opennow-qt/qml/state/ShellStore.qml            |  1 +
+ opennow-qt/tests/tst_embeddedorchestration.cpp |  7 +++++--
+ 5 files changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/docs/core-protocol.md b/docs/core-protocol.md
+index 36aa4816a..42a2603fa 100644
+--- a/docs/core-protocol.md
++++ b/docs/core-protocol.md
+@@ -1045,11 +1045,11 @@ failures and other transport/API failures remain typed RPC errors.
+ 
+ Qt polls every 1.5 seconds with only one request outstanding, bounded by 60 polls
+ and a 90-second deadline checked between requests. Native connection recovery first
+-stops the old media transport, discovers the same session ID through
+-`session.remote.list`, then claims/polls it and calls `streamer.prepare` for fresh
+-connection context. It never creates a replacement cloud game or claims a different
+-session. During recovery, `session.remote.list` accepts the active `sessionId` so the
+-core can use its remembered regional service rather than the native server IP.
++stops the old media transport, refreshes its active session through `session.poll`,
++then claims and polls the same seat before calling `streamer.prepare` for fresh
++connection context. The recovery claim passes `signalingReconnect: true`. The core
++keeps this flag through polling for the owned WebRTC seat, and the next signaling
++connection sends `reconnect=1`. Fresh launches use the ordinary signaling handshake.
+ Failed recovery attempts back off up to eight seconds and stop after eight
+ attempts; only a presented first frame resets this budget. Ending the session cancels
+ recovery. A native stop stalled for 30 seconds reports an error without launching
+diff --git a/native/opennow-core/src/cloudmatch.rs b/native/opennow-core/src/cloudmatch.rs
+index bcb170c7e..823cdd803 100644
+--- a/native/opennow-core/src/cloudmatch.rs
++++ b/native/opennow-core/src/cloudmatch.rs
+@@ -1576,6 +1576,9 @@ impl CloudMatchService {
+         if layout_applied {
+             info["keyboardLayout"] = json!(crate::language::session_keyboard_layout(settings));
+         }
++        if webrtc && params["signalingReconnect"] == true {
++            info["signalingReconnect"] = json!(true);
++        }
+         info["resumePending"] = json!(true);
+         info["phase"] = json!("resuming");
+         self.remember_webrtc_allocation(&info, auth)?;
+@@ -2565,6 +2568,9 @@ fn preserve_session_profile(info: &mut Value, previous: &Value) {
+     }
+     if previous["transportMode"] == "webrtc" {
+         info["transportMode"] = json!("webrtc");
++        if previous["signalingReconnect"] == true {
++            info["signalingReconnect"] = json!(true);
++        }
+         select_webrtc_endpoint(info);
+         for key in ["resolution", "width", "height", "fps"] {
+             if info["negotiatedStreamProfile"][key].is_null() && !profile[key].is_null() {
+@@ -5519,13 +5525,14 @@ mod tests {
+             restored.set_test_control_base(base);
+             let claimed = restored
+                 .claim(
+-                    &json!({"sessionId":"A"}),
++                    &json!({"sessionId":"A","signalingReconnect":true}),
+                     &json!({"allianceWebrtcCompatibility":false,"codec":"av1"}),
+                     &auth,
+                     "device",
+                 )
+                 .unwrap();
+             assert_eq!(claimed["session"]["transportMode"], "webrtc");
++            assert_eq!(claimed["session"]["signalingReconnect"], true);
+             assert_eq!(
+                 claimed["session"]["negotiatedStreamProfile"]["codec"],
+                 "H264"
+@@ -5535,6 +5542,7 @@ mod tests {
+                 .unwrap();
+             assert_eq!(polled["session"]["resumePending"], false);
+             assert_eq!(polled["session"]["transportMode"], "webrtc");
++            assert_eq!(polled["session"]["signalingReconnect"], true);
+             assert_eq!(
+                 polled["session"]["negotiatedStreamProfile"]["resolution"],
+                 "1280x720"
+@@ -5586,6 +5594,7 @@ mod tests {
+                 let claimed = result.unwrap();
+                 assert_eq!(claimed["session"]["transportMode"], "webrtc");
+                 assert_eq!(claimed["session"]["resumePending"], true);
++                assert!(claimed["session"]["signalingReconnect"].is_null());
+                 let requests = server.join().unwrap();
+                 assert_eq!(requests.len(), 2);
+                 assert!(requests[1].starts_with("PUT "));
+diff --git a/native/opennow-core/src/gfn.rs b/native/opennow-core/src/gfn.rs
+index 6d6923850..e1bd24580 100644
+--- a/native/opennow-core/src/gfn.rs
++++ b/native/opennow-core/src/gfn.rs
+@@ -2163,14 +2163,17 @@ impl GfnService {
+         let mut routing = crate::store_requests::lock(&self.session_routing)?;
+         let _operation = crate::store_requests::lock(&self.auth_operation)?;
+         let (session, generation) = self.session_snapshot_locked()?;
+-        let params = self.owned_session_params(params, &routing, &session, generation, true)?;
++        let mut owned = self.owned_session_params(params, &routing, &session, generation, true)?;
+         let active = self.cloudmatch.active()["session"].clone();
+-        if !active.is_null() && active["sessionId"] != params["sessionId"] {
++        if !active.is_null() && active["sessionId"] != owned["sessionId"] {
+             return Err(session_owner_error());
+         }
++        if !active.is_null() && params["signalingReconnect"] == true {
++            owned["signalingReconnect"] = json!(true);
++        }
+         let result = scoped_result(
+             self.cloudmatch
+-                .claim(&params, settings, &session, &self.device_id)?,
++                .claim(&owned, settings, &session, &self.device_id)?,
+             &session,
+             generation,
+         );
+diff --git a/opennow-qt/qml/state/ShellStore.qml b/opennow-qt/qml/state/ShellStore.qml
+index b42895ba2..c2ec443e5 100644
+--- a/opennow-qt/qml/state/ShellStore.qml
++++ b/opennow-qt/qml/state/ShellStore.qml
+@@ -2715,6 +2715,7 @@ QtObject {
+             sessionId: recoverySessionId,
+             streamingBaseUrl: existing.streamingBaseUrl || activeSession.streamingBaseUrl,
+             appId: String(activeSession.appId || "0"),
++            signalingReconnect: true,
+             recoveryMode: true
+         }, 35000)
+         if (sessionClaimRequestId === "") scheduleSessionRecovery(qsTr("Waiting to resume the session…"))
+diff --git a/opennow-qt/tests/tst_embeddedorchestration.cpp b/opennow-qt/tests/tst_embeddedorchestration.cpp
+index 97c463e1e..613a760a0 100644
+--- a/opennow-qt/tests/tst_embeddedorchestration.cpp
++++ b/opennow-qt/tests/tst_embeddedorchestration.cpp
+@@ -2743,9 +2743,12 @@ private slots:
+                 restart: function() { this.running = true; this.restarts++; },
+                 stop: function() { this.running = false; }};
+             var streamPollTimer = {stop: function() {}, restart: function() {}};
+-            var CoreClient = {cancel: function() {}, request: function(type) {
++            var CoreClient = {cancel: function() {}, request: function(type, params) {
+                 if (type === 'streamer.prepare') { prepares++; return 'prepare'; }
+-                if (type === 'session.claim') { claims++; return 'claim'; }
++                if (type === 'session.claim') {
++                    if (params.signalingReconnect !== true) throw new Error('Recovery must request reconnect signaling');
++                    claims++; return 'claim';
++                }
+                 if (type === 'session.poll') { discoveries++; return 'discovery'; }
+                 throw new Error('Unexpected request: ' + type);
+             }};

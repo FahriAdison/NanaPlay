@@ -47,8 +47,6 @@ test/
 !android/app/src/test/
 !android/app/src/test/**
 
-package-lock.json
-opennow-stable/package-lock.json
 
 # AI Agent guidelines (local only)
 AGENTS.md

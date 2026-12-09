@@ -72,3 +72,9 @@ build/
 # Kotlin incremental cache
 android/.kotlin/
 .kotlin/
+
+# research/work artifacts — never commit
+/.up_*.json
+/tmp/
+/NOTES-*
+/REVIEW-REPORT-*

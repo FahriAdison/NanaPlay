@@ -6848,6 +6848,34 @@ class NativeStreamClient(
         return setControllerMouseButton(mouseButton, pressed)
     }
 
+    // 1.0.122: gamepad packets ride on the data channel and can be silently dropped
+    // (backpressure, channel momentarily not open, transport generation flip during
+    // recovery). A dropped DOWN makes a tap feel dead ("must press repeatedly"); a
+    // dropped UP leaves the button stuck until the next successful packet. Retry the
+    // CURRENT state until it goes through — each retry re-encodes the live state, so
+    // a newer press/release always supersedes the pending one.
+    private val gamepadResendPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun scheduleGamepadStateRetry(controllerId: Int) {
+        if (!gamepadResendPending.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                var attempts = 0
+                while (attempts < GAMEPAD_RETRY_MAX_ATTEMPTS) {
+                    kotlinx.coroutines.delay(GAMEPAD_RETRY_INTERVAL_MS)
+                    attempts++
+                    if (sendCurrentGamepadState(controllerId = controllerId)) return@launch
+                }
+                NativeInputDiagnostics.addRetained(
+                    key = "gamepad.resend-exhausted",
+                    message = "gamepad state retry exhausted after $GAMEPAD_RETRY_MAX_ATTEMPTS attempts slot=$controllerId",
+                )
+            } finally {
+                gamepadResendPending.set(false)
+            }
+        }
+    }
+
     private fun sendCurrentGamepadState(controllerId: Int = activeControllerId): Boolean {
         val partiallyReliable = canSendGamepadPartiallyReliable(controllerId)
         val buttons =
@@ -6875,6 +6903,9 @@ class NativeStreamClient(
             partiallyReliable = partiallyReliable,
         )
         val sent = sendInput(packet, partiallyReliable = partiallyReliable, fallbackToReliable = !partiallyReliable)
+        if (!sent) {
+            scheduleGamepadStateRetry(controllerId)
+        }
         NativeInputDiagnostics.retainThrottled(
             key = "controller.packet.$controllerId",
             minimumIntervalMs = GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS,
@@ -7491,7 +7522,10 @@ class NativeStreamClient(
         private const val HAPTICS_LOG_INTERVAL_MS = 5000L
         private const val ANALOG_ACTIVITY_THRESHOLD = 0.01f
         private const val ANALOG_DIAGNOSTIC_INTERVAL_MS = 250L
-        private const val GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS = 1_000L
+        private const val GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS = 1
+
+    private const val GAMEPAD_RETRY_INTERVAL_MS = 100L
+    private const val GAMEPAD_RETRY_MAX_ATTEMPTS = 20_000L
         private const val INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS = 1_000L
     }
 

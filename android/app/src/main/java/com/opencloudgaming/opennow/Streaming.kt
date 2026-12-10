@@ -7522,10 +7522,9 @@ class NativeStreamClient(
         private const val HAPTICS_LOG_INTERVAL_MS = 5000L
         private const val ANALOG_ACTIVITY_THRESHOLD = 0.01f
         private const val ANALOG_DIAGNOSTIC_INTERVAL_MS = 250L
-        private const val GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS = 1
-
-    private const val GAMEPAD_RETRY_INTERVAL_MS = 100L
-    private const val GAMEPAD_RETRY_MAX_ATTEMPTS = 20_000L
+        private const val GAMEPAD_PACKET_DIAGNOSTIC_INTERVAL_MS = 1_000L
+        private const val GAMEPAD_RETRY_INTERVAL_MS = 100L
+        private const val GAMEPAD_RETRY_MAX_ATTEMPTS = 20
         private const val INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS = 1_000L
     }
 

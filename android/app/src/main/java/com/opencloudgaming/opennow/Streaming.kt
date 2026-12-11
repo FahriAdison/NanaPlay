@@ -4468,7 +4468,10 @@ class NativeStreamClient(
                 finish(false)
                 return@request
             }
-            inputScope.launch {
+            // 1.0.123: PNG compression + SAF write belong on IO, not on the
+            // MAX_PRIORITY input-sender thread (a screenshot froze all game input
+            // for the duration of the encode).
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 var fileUri: android.net.Uri? = null
                 val saved = try {
                     fileUri = RecordingDestination.createFile(appContext, folderUri, fileName, "image/png")
@@ -5262,6 +5265,13 @@ class NativeStreamClient(
             videoTrack?.removeSink(renderer)
             rendererSinkAttached = false
         }
+        // 1.0.123: detach the stream recorder + recording audio sink before the native
+        // tracks die — reconnects during an active recording otherwise left the recorder
+        // holding references to disposed native tracks (JNI failure on later callbacks).
+        streamRecorder?.let { activeRecorder ->
+            runCatching { videoTrack?.removeSink(activeRecorder) }
+        }
+        detachRecordingAudioSink()
         releaseMicrophoneTrack()
         videoTrack = null
         audioTrack = null
@@ -5411,8 +5421,9 @@ class NativeStreamClient(
                     )
 
                     val midTag = if (midNormalized) " [mid_normalized]" else ""
-                    if (mayAdd) {
-                        val added = pc!!.addIceCandidate(candidate)
+                    val activePc = pc
+                    if (mayAdd && activePc != null) {
+                        val added = activePc.addIceCandidate(candidate)
                         val rewriteTag = if (rewriteResult.isRewritten) " [rewritten]" else ""
                         val sanitizeTag = if (sanitizedRaddr) " [sanitized_raddr]" else ""
                         val port0Tag = if (rewriteResult.unresolvedPort0) " [unresolved_port_0]" else ""
@@ -6086,6 +6097,17 @@ class NativeStreamClient(
 
     private fun disposeDataChannel(channel: DataChannel?) {
         if (channel == null) return
+        // Queue the dispose on the same single-thread executor the input sender uses,
+        // so dispose() can never run concurrently with channel.send() on the native
+        // object (use-after-free / "DataChannel has been disposed" during reconnects).
+        val executor = inputExecutor
+        if (!executor.isShutdown) {
+            executor.execute {
+                runCatching { channel.unregisterObserver() }
+                runCatching { channel.dispose() }
+            }
+            return
+        }
         runCatching { channel.unregisterObserver() }
         runCatching { channel.dispose() }
     }

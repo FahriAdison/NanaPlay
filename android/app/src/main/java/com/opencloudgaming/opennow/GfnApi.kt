@@ -1550,11 +1550,9 @@ class GfnAuthRepository(
             sockets.forEach { socket -> runCatching { socket.close() } }
             error("OAuth callback port $port is already in use")
         }
-        if (sockets.isEmpty()) {
-            runCatching { openCallbackServerSocket(port, host = null) }
-                .onSuccess { sockets += it }
-                .onFailure { error -> failures += "wildcard=${error.message ?: error::class.java.simpleName}" }
-        }
+        // 1.0.123: no wildcard (0.0.0.0) fallback — if both loopback binds fail, fail
+        // fast. A listener on all interfaces would let any LAN device reach the
+        // callback endpoint.
         if (sockets.isEmpty()) {
             error("OAuth callback port $port unavailable (${failures.joinToString("; ")})")
         }

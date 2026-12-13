@@ -55,6 +55,9 @@
     <string name="action_resume">Resume</string>
     <string name="action_save">Save</string>
     <string name="action_saved">Saved</string>
+    <string name="home_shortcut_add">Add to Home screen</string>
+    <string name="home_shortcut_requested">Shortcut added — check your Home screen</string>
+    <string name="home_shortcut_unsupported">Home-screen shortcuts aren\'t supported on this device</string>
     <string name="controller_action_favorite">Favorite</string>
     <string name="controller_action_unfavorite">Unfavorite</string>
     <string name="action_cancel">Cancel</string>

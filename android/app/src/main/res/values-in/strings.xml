@@ -55,6 +55,9 @@
     <string name="action_resume">Lanjutkan</string>
     <string name="action_save">Simpan</string>
     <string name="action_saved">Tersimpan</string>
+    <string name="home_shortcut_add">Tambah ke layar utama</string>
+    <string name="home_shortcut_requested">Shortcut ditambahkan — cek layar utama</string>
+    <string name="home_shortcut_unsupported">Perangkat ini tidak mendukung shortcut layar utama</string>
     <string name="controller_action_favorite">Favorit</string>
     <string name="controller_action_unfavorite">Hapus favorit</string>
     <string name="action_cancel">Batal</string>

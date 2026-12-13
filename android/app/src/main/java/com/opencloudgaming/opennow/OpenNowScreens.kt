@@ -2383,6 +2383,7 @@ private fun MainShell(
                             },
                             connectedTvName = state.localTvConnector.connectedTvName,
                             onPlayOnTv = viewModel::playOnLocalTv,
+                            onAddHomeShortcut = viewModel::addGameHomeShortcut,
                             onDismiss = viewModel::clearSelectedGame,
                         )
                     }
@@ -5645,6 +5646,7 @@ private fun GameDetailsSheet(
     onResetPerGameSettings: (GameInfo) -> Unit,
     connectedTvName: String?,
     onPlayOnTv: (GameInfo) -> Unit,
+    onAddHomeShortcut: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val gameFocusRequester = remember(game.id) { FocusRequester() }
@@ -5784,6 +5786,7 @@ private fun GameDetailsSheet(
                         connectedTvName = connectedTvName,
                         onPlayOnTv = handlePlayOnTv,
                         onDismiss = onDismiss,
+                        onAddHomeShortcut = onAddHomeShortcut,
                         gameFocusRequester = gameFocusRequester,
                         playFocusRequester = playFocusRequester,
                         shortHeight = maxHeight <= 620.dp,
@@ -5803,6 +5806,7 @@ private fun GameDetailsSheet(
                         connectedTvName = connectedTvName,
                         onPlayOnTv = handlePlayOnTv,
                         onDismiss = onDismiss,
+                        onAddHomeShortcut = onAddHomeShortcut,
                         gameFocusRequester = gameFocusRequester,
                         playFocusRequester = playFocusRequester,
                     )
@@ -5877,6 +5881,7 @@ private fun GameDetailsLandscapeContent(
     onResetPerGameSettings: () -> Unit,
     connectedTvName: String?,
     onPlayOnTv: (GameInfo) -> Unit,
+    onAddHomeShortcut: () -> Unit,
     onDismiss: () -> Unit,
     gameFocusRequester: FocusRequester,
     playFocusRequester: FocusRequester,
@@ -6089,6 +6094,7 @@ private fun GameDetailsScrollableContent(
     onResetPerGameSettings: () -> Unit,
     connectedTvName: String?,
     onPlayOnTv: (GameInfo) -> Unit,
+    onAddHomeShortcut: () -> Unit,
     onDismiss: () -> Unit,
     gameFocusRequester: FocusRequester,
     playFocusRequester: FocusRequester,
@@ -6199,6 +6205,8 @@ private fun GameDetailsScrollableContent(
                     onClick = { onFavorite(game.id) },
                     size = 48.dp,
                 )
+                // 1.0.124: pin a launcher shortcut that streams this game directly.
+                ShortcutIconButton(onClick = onAddHomeShortcut, size = 48.dp)
                 LongPressPlayButton(
                     onClick = {
                         onPlay(game)
@@ -6521,7 +6529,7 @@ private fun gameHeroImageUrl(context: Context, game: GameInfo?): String? {
     return optimizedNvidiaImageUrl(url, wideImageRequestWidth(context))
 }
 
-private fun gameTvBannerImageUrl(context: Context, game: GameInfo?): String? {
+internal fun gameTvBannerImageUrl(context: Context, game: GameInfo?): String? {
     val url = game?.tvBannerUrl?.takeIf { it.isNotBlank() }
         ?: game?.screenshotUrl?.takeIf { it.isNotBlank() }
         ?: game?.imageUrl?.takeIf { it.isNotBlank() }
@@ -6551,6 +6559,43 @@ private fun wideImageRequestWidth(context: Context): Int {
         capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true -> 1600
         capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> 960
         else -> 1280
+    }
+}
+
+
+/**
+ * 1.0.124: circular icon button that pins a home-screen shortcut for the game,
+ * styled to match FavoriteIconButton.
+ */
+@Composable
+private fun ShortcutIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+    val label = stringResource(R.string.home_shortcut_add)
+    var focused by remember { mutableStateOf(false) }
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(size)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            }
+            .clickable(onClick = onClick)
+            .focusable()
+            .then(
+                if (focused) Modifier.border(2.dp, accent, CircleShape) else Modifier
+            ),
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.35f),
+        tonalElevation = 0.dp,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_add_home),
+            contentDescription = null,
+            tint = TextPrimary,
+            modifier = Modifier.size(size * 0.5f),
+        )
     }
 }
 

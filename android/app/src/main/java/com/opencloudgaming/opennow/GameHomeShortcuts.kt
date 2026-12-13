@@ -1,6 +1,7 @@
 package com.opencloudgaming.opennow
 
 import android.app.PendingIntent
+import com.papahchan.nanaplay.R
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutInfo
@@ -78,7 +79,7 @@ internal object GameHomeShortcuts {
         val icon = if (artwork != null) {
             Icon.createWithBitmap(artwork)
         } else {
-            Icon.createWithResource(context, R.mipmap.ic_launcher)
+            Icon.createWithResource(context, R.drawable.opennow_icon)
         }
         val shortcut = ShortcutInfo.Builder(context, id)
             .setShortLabel(game.title.take(SHORTCUT_LABEL_MAX))

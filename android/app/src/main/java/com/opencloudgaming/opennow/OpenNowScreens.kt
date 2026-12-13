@@ -2383,7 +2383,7 @@ private fun MainShell(
                             },
                             connectedTvName = state.localTvConnector.connectedTvName,
                             onPlayOnTv = viewModel::playOnLocalTv,
-                            onAddHomeShortcut = viewModel::addGameHomeShortcut,
+                            onAddHomeShortcut = { state.selectedGame?.let(viewModel::addGameHomeShortcut) },
                             onDismiss = viewModel::clearSelectedGame,
                         )
                     }

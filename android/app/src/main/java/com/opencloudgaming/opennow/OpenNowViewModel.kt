@@ -1794,7 +1794,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
 
     /** 1.0.124: pin a launcher shortcut that streams this game directly. */
     fun addGameHomeShortcut(game: GameInfo) {
-        val app = getApplication<android.content.Context>()
+        val app = getApplication<Application>()
         viewModelScope.launch {
             GameHomeShortcuts.addHomeShortcut(app, game)
         }

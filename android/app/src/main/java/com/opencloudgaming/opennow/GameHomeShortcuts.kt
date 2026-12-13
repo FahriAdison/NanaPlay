@@ -14,6 +14,7 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Scale
+import coil3.toBitmap
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +48,9 @@ internal object GameHomeShortcuts {
     /** Must be called from a coroutine; network work happens on IO, manager calls on Main. */
     suspend fun addHomeShortcut(context: Context, game: GameInfo) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
-            toast(context, R.string.home_shortcut_unsupported)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, R.string.home_shortcut_unsupported, Toast.LENGTH_SHORT).show()
+            }
             return
         }
         val manager = context.getSystemService(ShortcutManager::class.java)
@@ -116,8 +119,6 @@ internal object GameHomeShortcuts {
             val result = withTimeoutOrNull(ARTWORK_TIMEOUT_MS) {
                 context.imageLoader.execute(request)
             } as? SuccessResult ?: return@withContext null
-            runCatching {
-                androidx.core.graphics.drawable.toBitmap(result.image.asDrawable(context.resources))
-            }.getOrNull()
+            runCatching { result.image.toBitmap() }.getOrNull()
         }
 }

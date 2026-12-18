@@ -3,7 +3,7 @@ package com.opencloudgaming.opennow
 import kotlin.math.ceil
 import kotlin.math.floor
 
-internal sealed interface QueueWaitStatus {
+sealed interface QueueWaitStatus {
     data class Estimate(val lowMinutes: Int, val highMinutes: Int) : QueueWaitStatus
     data object Holding : QueueWaitStatus
 }

@@ -13268,7 +13268,6 @@ private fun ServerNotRespondingDialog(
 }
 
 @Composable
-@Composable
 private fun QueueWaitEstimateText(queueWaitStatus: QueueWaitStatus?) {
     val label = when (queueWaitStatus) {
         is QueueWaitStatus.Estimate -> {
@@ -13291,6 +13290,7 @@ private fun QueueWaitEstimateText(queueWaitStatus: QueueWaitStatus?) {
     )
 }
 
+@Composable
 private fun QueueStatusPanel(
     game: GameInfo?,
     queueCopy: String,

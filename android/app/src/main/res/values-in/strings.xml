@@ -804,4 +804,26 @@
     <string name="touch_keyboard_remove_key">Hapus</string>
     <string name="touch_keyboard_edit_button">Edit %1$s</string>
     <string name="touch_keyboard_button_label">Label tombol</string>
+    <!-- v1.1.0: Cadangan Pengaturan, Aim Giroskop, Estimasi Antrean -->
+    <string name="settings_backup_description">Ekspor semua pengaturan NanaPlay ke file JSON, atau pulihkan dari cadangan sebelumnya.</string>
+    <string name="settings_backup_create">Cadangkan pengaturan</string>
+    <string name="settings_backup_restore">Pulihkan cadangan</string>
+    <string name="settings_backup_saved">Cadangan pengaturan tersimpan</string>
+    <string name="settings_backup_save_failed">Gagal menyimpan cadangan pengaturan</string>
+    <string name="settings_backup_invalid">File cadangan tidak valid atau tidak didukung</string>
+    <string name="settings_backup_restore_title">Pulihkan cadangan pengaturan?</string>
+    <string name="settings_backup_restore_confirm">Pengaturan NanaPlay saat ini akan diganti dengan isi file cadangan yang dipilih.</string>
+    <string name="settings_backup_restored">Pengaturan berhasil dipulihkan</string>
+    <string name="settings_backup_restore_failed">Gagal memulihkan cadangan pengaturan</string>
+    <string name="settings_gyroscope_aim">Aim giroskop</string>
+    <string name="settings_gyroscope_aim_desc">Miringkan perangkat untuk mengarahkan kamera sebagai gerakan mouse halus saat streaming.</string>
+    <string name="settings_gyroscope_sensitivity">Sensitivitas giroskop</string>
+    <string name="settings_gyroscope_deadzone">Dead zone giroskop</string>
+    <string name="settings_gyroscope_smoothing">Kehalusan giroskop</string>
+    <string name="settings_gyroscope_invert_x">Balik giroskop horizontal</string>
+    <string name="settings_gyroscope_invert_y">Balik giroskop vertikal</string>
+    <string name="queue_wait_range_min">Estimasi tunggu: ~%1$d–%2$d mnt</string>
+    <string name="queue_wait_single_min">Estimasi tunggu: ~%1$d mnt</string>
+    <string name="queue_wait_over_hour">Estimasi tunggu: &gt;60 mnt</string>
+    <string name="queue_wait_holding">Antrean sedang tertahan…</string>
 </resources>

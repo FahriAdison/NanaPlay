@@ -994,6 +994,62 @@ private fun SettingsContent(
                         }
                     }
                 }
+                val gyroContext = LocalContext.current
+                val hasGyroscope = remember(gyroContext) { hasMobileGyroscope(gyroContext) }
+                if (hasGyroscope) {
+                    SettingSwitch(
+                        label = stringResource(R.string.settings_gyroscope_aim),
+                        checked = settings.androidTouch.gyroscopeEnabled,
+                        description = stringResource(R.string.settings_gyroscope_aim_desc),
+                    ) { enabled ->
+                        viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeEnabled = enabled)))
+                    }
+                    if (settings.androidTouch.gyroscopeEnabled) {
+                        Box(Modifier.padding(start = 24.dp)) {
+                            Column {
+                                NumberSlider(
+                                    label = stringResource(R.string.settings_gyroscope_sensitivity),
+                                    value = settings.androidTouch.gyroscopeSensitivity,
+                                    min = 0.25f,
+                                    max = 3.0f,
+                                    step = 0.05f,
+                                ) { value ->
+                                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeSensitivity = value)))
+                                }
+                                NumberSlider(
+                                    label = stringResource(R.string.settings_gyroscope_deadzone),
+                                    value = settings.androidTouch.gyroscopeDeadZone,
+                                    min = 0f,
+                                    max = 0.2f,
+                                    step = 0.01f,
+                                ) { value ->
+                                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeDeadZone = value)))
+                                }
+                                NumberSlider(
+                                    label = stringResource(R.string.settings_gyroscope_smoothing),
+                                    value = settings.androidTouch.gyroscopeSmoothing,
+                                    min = 0f,
+                                    max = 0.9f,
+                                    step = 0.05f,
+                                ) { value ->
+                                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeSmoothing = value)))
+                                }
+                                SettingSwitch(
+                                    label = stringResource(R.string.settings_gyroscope_invert_x),
+                                    checked = settings.androidTouch.gyroscopeInvertHorizontal,
+                                ) { enabled ->
+                                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeInvertHorizontal = enabled)))
+                                }
+                                SettingSwitch(
+                                    label = stringResource(R.string.settings_gyroscope_invert_y),
+                                    checked = settings.androidTouch.gyroscopeInvertVertical,
+                                ) { enabled ->
+                                    viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(gyroscopeInvertVertical = enabled)))
+                                }
+                            }
+                        }
+                    }
+                }
                 NumberSlider(stringResource(R.string.settings_touch_layout_scale), settings.androidTouch.scale, 0.6f, 1.4f, 0.05f) { value -> viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(scale = value))) }
                 NumberSlider(stringResource(R.string.settings_touch_button_size), settings.androidTouch.buttonScale, 0.65f, 1.5f, 0.05f) { value -> viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(buttonScale = value))) }
                 NumberSlider(stringResource(R.string.settings_touch_stick_size), settings.androidTouch.stickScale, 0.65f, 1.5f, 0.05f) { value -> viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(stickScale = value))) }

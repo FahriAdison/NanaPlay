@@ -3911,7 +3911,15 @@ class NativeStreamClient(
     private var signaling: GfnSignalingClient? = null
     @Volatile private var reliableInput: DataChannel? = null
     @Volatile private var partiallyReliableInput: DataChannel? = null
+    private val wifiPerformanceLock = StreamWifiPerformanceLock(appContext)
     private var statsChannel: DataChannel? = null
+    private var controlChannel: DataChannel? = null
+    private val dlssStats = GfnDlssStats()
+    private val mouseMoveBurstLimiter = MouseMoveBurstLimiter(4L)
+    private var mouseMoveFlushJob: Job? = null
+    private val nativeTouchMoveLimiter = NativeTouchMoveLimiter()
+    private var nativeTouchMoveFlushJob: Job? = null
+    private val gyroscopeMotionAccumulator = TouchMouseMotionAccumulator()
     private var lastParsedGameFps: Int? = null
     private var partiallyReliableGamepadMask = 0
     private var hapticsAdvertised: Boolean? = null
@@ -4329,11 +4337,13 @@ class NativeStreamClient(
         recordStreamDiagnostic(
             "start session=${streamDiagnosticId(session.sessionId)} status=${session.status} server=${session.serverIp.take(96)} signaling=${signalingUrlForDiagnostics(session.signalingUrl, session.sessionId)} settings=${settings.resolution}/${settings.fps}/${settings.codec} bitrate=${settings.maxBitrateMbps} microphone=${settings.microphoneMode.name}",
         )
+        wifiPerformanceLock.acquire()
         startTransport(session, settings, transportGeneration)
         updateControllerMouseLoop()
     }
 
     fun stop() {
+        wifiPerformanceLock.release()
         stopControllerMouseLoop()
         stopStreamRecording()
         transportGeneration += 1
@@ -4572,6 +4582,7 @@ class NativeStreamClient(
     }
 
     private fun finishRelease(preparedRenderer: SurfaceViewRenderer? = null) {
+        wifiPerformanceLock.release()
         inputScope.cancel()
         inputExecutor.shutdown()
         preparedRenderer?.release()
@@ -4723,10 +4734,68 @@ class NativeStreamClient(
     }
 
     fun sendRawMouseMove(dx: Int, dy: Int, partiallyReliable: Boolean = false): Boolean {
-        return sendInput(
-            inputEncoder.encodeMouseMove(dx, dy),
-            partiallyReliable = partiallyReliable,
-        )
+        val nowMs = SystemClock.elapsedRealtime()
+        val immediate = synchronized(mouseMoveBurstLimiter) {
+            mouseMoveBurstLimiter.offer(dx, dy, partiallyReliable, nowMs)
+        }
+        if (immediate != null) {
+            return sendInput(
+                inputEncoder.encodeMouseMove(immediate.dx, immediate.dy),
+                partiallyReliable = immediate.partiallyReliable,
+            )
+        }
+        scheduleMouseMoveFlush()
+        return true
+    }
+
+    private fun scheduleMouseMoveFlush() {
+        if (mouseMoveFlushJob?.isActive == true) return
+        val generation = transportGeneration
+        mouseMoveFlushJob = scope.launch {
+            while (generation == transportGeneration) {
+                val nowMs = SystemClock.elapsedRealtime()
+                val delayMs = synchronized(mouseMoveBurstLimiter) {
+                    mouseMoveBurstLimiter.delayUntilFlushMs(nowMs)
+                } ?: break
+                if (delayMs > 0L) delay(delayMs)
+                if (generation != transportGeneration) break
+                val batch = synchronized(mouseMoveBurstLimiter) {
+                    mouseMoveBurstLimiter.flush(SystemClock.elapsedRealtime())
+                } ?: break
+                sendInput(
+                    inputEncoder.encodeMouseMove(batch.dx, batch.dy),
+                    partiallyReliable = batch.partiallyReliable,
+                )
+            }
+        }
+    }
+
+    internal fun beginGyroscopeMouseAim() {
+        gyroscopeMotionAccumulator.reset()
+    }
+
+    internal fun sendGyroscopeMouseMove(dx: Float, dy: Float, eventTimeMs: Long): Boolean {
+        val delta = gyroscopeMotionAccumulator.add(
+            dx = dx,
+            dy = dy,
+            eventTimeMs = eventTimeMs,
+            sensitivity = 1f,
+            acceleration = 1,
+        ) ?: return false
+        return sendRawMouseMove(delta.dx, delta.dy, partiallyReliable = true)
+    }
+
+    internal fun endGyroscopeMouseAim(eventTimeMs: Long) {
+        gyroscopeMotionAccumulator.reset()
+        val pending = synchronized(mouseMoveBurstLimiter) {
+            mouseMoveBurstLimiter.flush(SystemClock.elapsedRealtime())
+        }
+        if (pending != null) {
+            sendInput(
+                inputEncoder.encodeMouseMove(pending.dx, pending.dy),
+                partiallyReliable = pending.partiallyReliable,
+            )
+        }
     }
 
     /**
@@ -4736,12 +4805,49 @@ class NativeStreamClient(
      * latency. Same split the mouse path already uses.
      */
     internal fun sendNativeTouch(touches: List<TouchRecord>): Boolean {
-        val packet = inputEncoder.encodeTouchBatch(touches) ?: return false
         val movesOnly = touches.isNotEmpty() && touches.all { it.phase == TouchPhase.MOVE }
-        return if (movesOnly) {
-            sendInput(packet, partiallyReliable = true)
-        } else {
-            sendReliableInput(packet)
+        if (movesOnly) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val immediate = synchronized(nativeTouchMoveLimiter) {
+                nativeTouchMoveLimiter.offer(touches, nowMs, minimumIntervalMs = 4L)
+            }
+            if (immediate != null) {
+                val packet = inputEncoder.encodeTouchBatch(immediate) ?: return false
+                return sendInput(packet, partiallyReliable = true)
+            }
+            scheduleNativeTouchMoveFlush()
+            return true
+        }
+        val flushedMove = synchronized(nativeTouchMoveLimiter) {
+            nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime())
+        }
+        if (flushedMove != null) {
+            inputEncoder.encodeTouchBatch(flushedMove)?.let { movePacket ->
+                sendInput(movePacket, partiallyReliable = true)
+            }
+        }
+        val packet = inputEncoder.encodeTouchBatch(touches) ?: return false
+        return sendReliableInput(packet)
+    }
+
+    private fun scheduleNativeTouchMoveFlush() {
+        if (nativeTouchMoveFlushJob?.isActive == true) return
+        val generation = transportGeneration
+        nativeTouchMoveFlushJob = scope.launch {
+            while (generation == transportGeneration) {
+                val nowMs = SystemClock.elapsedRealtime()
+                val delayMs = synchronized(nativeTouchMoveLimiter) {
+                    nativeTouchMoveLimiter.delayUntilFlushMs(nowMs, minimumIntervalMs = 4L)
+                } ?: break
+                if (delayMs > 0L) delay(delayMs)
+                if (generation != transportGeneration) break
+                val batch = synchronized(nativeTouchMoveLimiter) {
+                    nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime())
+                } ?: break
+                inputEncoder.encodeTouchBatch(batch)?.let { packet ->
+                    sendInput(packet, partiallyReliable = true)
+                }
+            }
         }
     }
 
@@ -5252,9 +5358,20 @@ class NativeStreamClient(
         partiallyReliableInput = null
         val oldStatsChannel = statsChannel
         statsChannel = null
+        val oldControlChannel = controlChannel
+        controlChannel = null
+        dlssStats.clear()
+        mouseMoveFlushJob?.cancel()
+        mouseMoveFlushJob = null
+        mouseMoveBurstLimiter.reset()
+        nativeTouchMoveFlushJob?.cancel()
+        nativeTouchMoveFlushJob = null
+        nativeTouchMoveLimiter.reset()
+        gyroscopeMotionAccumulator.reset()
         disposeDataChannel(oldReliableInput)
         disposeDataChannel(oldPartiallyReliableInput)
         disposeDataChannel(oldStatsChannel)
+        disposeDataChannel(oldControlChannel)
         lastParsedGameFps = null
         partiallyReliableGamepadMask = 0
         hapticsAdvertised = null
@@ -6136,6 +6253,22 @@ class NativeStreamClient(
             })
             return
         }
+        if (normalizedLabel == "control_channel") {
+            val previousControl = controlChannel
+            if (previousControl === channel) return
+            controlChannel = channel
+            disposeDataChannel(previousControl)
+            channel.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) = Unit
+                override fun onStateChange() {
+                    NativeInputDiagnostics.add("control channel state label=$normalizedLabel state=${channel.state()}")
+                }
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    dlssStats.receive(buffer.data)
+                }
+            })
+            return
+        }
         val previousChannel = when (role) {
             InputDataChannelRole.Reliable -> {
                 if (reliableInput === channel) return
@@ -6430,6 +6563,7 @@ class NativeStreamClient(
                 packetLossPct = packetLossPct,
                 packetsLostDelta = packetsLostDelta,
                 packetsReceivedDelta = packetsReceivedDelta,
+                dlss = dlssStats.latest,
             ),
             bytesReceived = bytesReceived,
             framesDecoded = framesDecoded,

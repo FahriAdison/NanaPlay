@@ -191,6 +191,7 @@ data class OpenNowUiState(
     val streamReturnPage: AppPage? = null,
     val launchPhase: String = "",
     val queuePosition: Int? = null,
+    val queueWaitStatus: QueueWaitStatus? = null,
     val queueAdActiveId: String? = null,
     val queueStuckWarning: Boolean = false,
     val bestQueuePosition: Int? = null,
@@ -1430,6 +1431,16 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         settingsStore.update { current -> next.copy(gameTouchLayouts = current.gameTouchLayouts) }
     }
 
+    internal fun restoreSettingsBackup(backup: AppSettings): Boolean {
+        return runCatching {
+            settingsStore.update {
+                backup.withCurrentStreamPresentationDefaults(state.value.androidTvProfile)
+            }
+            recordDebugEvent("settings", "Restored settings backup")
+            true
+        }.getOrDefault(false)
+    }
+
     internal fun createGameTouchLayout(gameKey: String, name: String) {
         settingsStore.update { it.createGameTouchLayout(gameKey, name) }
     }
@@ -1852,6 +1863,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         skipStoreChoice: Boolean = false,
         serverPingMs: Long? = null,
         excludeActiveSessionId: String? = null,
+        oneSessionSettingsOverride: StreamSettings? = null,
     ) {
         if (launchJob?.isActive == true) {
             recordDebugEvent("launch", "Ignored play request while another launch is active game=${game.title}")
@@ -1878,6 +1890,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     skipStoreChoice = true,
                     serverPingMs = serverPingMs,
                     excludeActiveSessionId = excludeActiveSessionId,
+                    oneSessionSettingsOverride = oneSessionSettingsOverride,
                 )
                 return
             }
@@ -1900,7 +1913,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 showPrintedWasteSelector(game)
                 return@launch
             }
-            val requestedSettings = streamSettingsBeforeDeviceAdjustment(game.id)
+            val requestedSettings = oneSessionSettingsOverride ?: streamSettingsBeforeDeviceAdjustment(game.id)
             val settings = requestedSettings.adjustedForDevice(state.value.codecReport)
             prepareSessionReport(
                 gameTitle = game.title,
@@ -1944,6 +1957,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     streamLaunchMinimized = false,
                     error = null,
                     queuePosition = null,
+                    queueWaitStatus = null,
                     queueAdActiveId = null,
                     queueAbandoned = false,
                     queueStuckWarning = false,
@@ -3597,7 +3611,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             selectedVariantIndex = 0,
             variants = listOf(GameVariant(id = id, store = "Unknown")),
         )
-        play(game)
+        val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
+        val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
+        play(game, oneSessionSettingsOverride = oneSessionOverride)
     }
 
     private fun extractExternalLaunchId(intent: Intent): String? {
@@ -4268,6 +4284,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val initialPosition = if (isPastQueue(latest)) null else initialIncoming
         var lowestQueuePosition: Int? = initialPosition
         var lastSessionId: String = latest.sessionId
+        val queueTrendEstimator = QueueTrendEstimator(latest.sessionId)
+        val initialWaitUpdate = queueTrendEstimator.observe(initialPosition, pollStartMs)
         // Defense-in-depth, not the primary fix: there is no suspend point between the
         // generation capture above and this first state write, so retryQueue() cannot
         // interleave here on the single-threaded main dispatcher. The real fix is #1
@@ -4281,6 +4299,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 streamSession = latest,
                 launchPhase = loadingPhaseFor(latest),
                 queuePosition = initialPosition,
+                queueWaitStatus = initialWaitUpdate?.status,
                 queueAdActiveId = chooseQueueAdActiveId(it.queueAdActiveId, latest),
                 queueAbandoned = false,
                 bestQueuePosition = it.bestQueuePosition ?: initialPosition,
@@ -4512,11 +4531,13 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     "Queue appears stuck at position $currentPosition (no position change for ${QUEUE_STUCK_WARNING_MS / 60_000} min)",
                 )
             }
+            val waitUpdate = queueTrendEstimator.observe(currentPosition, android.os.SystemClock.elapsedRealtime())
             _state.update {
                 it.copy(
                     streamSession = latest,
                     launchPhase = loadingPhaseFor(latest),
                     queuePosition = currentPosition,
+                    queueWaitStatus = if (currentPosition == null) null else waitUpdate?.status ?: it.queueWaitStatus,
                     queueAdActiveId = chooseQueueAdActiveId(it.queueAdActiveId, latest),
                     bestQueuePosition = nextBestQueuePosition,
                     lastPositionChangeMs = nextLastPositionChangeMs,
@@ -4529,6 +4550,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         recordDebugEvent("queue", "Polling complete after $pollCount polls ${latest.debugSummary()}")
         _state.update {
             it.copy(
+                queueWaitStatus = null,
                 queueStuckWarning = false,
                 stuckWarningShown = false,
                 bestQueuePosition = null,

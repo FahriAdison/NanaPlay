@@ -321,6 +321,12 @@ data class AndroidTouchSettings(
     val keyboardButtons: List<KeyboardOverlayButton> = defaultKeyboardOverlayButtons(),
     val hiddenControls: Set<TouchControlGroup> = emptySet(),
     val buttonAppearances: Map<String, TouchButtonAppearance> = emptyMap(),
+    val gyroscopeEnabled: Boolean = false,
+    val gyroscopeSensitivity: Float = 1.0f,
+    val gyroscopeDeadZone: Float = 0.04f,
+    val gyroscopeSmoothing: Float = 0.25f,
+    val gyroscopeInvertHorizontal: Boolean = false,
+    val gyroscopeInvertVertical: Boolean = false,
 ) {
     fun getOffset(key: String): TouchOffset = offsets[key] ?: TouchOffset()
 
@@ -1712,6 +1718,7 @@ data class StreamRuntimeStats(
     val packetLossPct: Double? = null,
     val packetsLostDelta: Long? = null,
     val packetsReceivedDelta: Long? = null,
+    val dlss: DlssRuntimeStats? = null,
 )
 
 internal fun CodecCapability.streamingDecoderAvailable(): Boolean =

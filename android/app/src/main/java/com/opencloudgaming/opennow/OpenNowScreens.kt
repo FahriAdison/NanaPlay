@@ -7741,6 +7741,12 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
         client.updateControllerMouseAssistAutoArm(tvProfile)
     }
 
+    MobileGyroscopeAim(
+        client = client,
+        settings = state.settings.androidTouch,
+        active = streamReady && !streamOverlayOpen && !state.androidPictureInPictureActive,
+    )
+
     LaunchedEffect(streamReady, state.settings.androidStreamGuideDismissed, session?.sessionId) {
         val shouldOpenGuide = streamReady && !state.settings.androidStreamGuideDismissed
         streamGuideOpen = shouldOpenGuide
@@ -12544,6 +12550,7 @@ private fun QueueLoadingScreen(state: OpenNowUiState, viewModel: OpenNowViewMode
                     game = game,
                     queueCopy = queueCopy,
                     queuePosition = visibleQueuePosition,
+                    queueWaitStatus = state.queueWaitStatus,
                     error = state.error,
                     compact = false,
                     onMinimize = viewModel::minimizeStreamLaunch,
@@ -13261,10 +13268,34 @@ private fun ServerNotRespondingDialog(
 }
 
 @Composable
+@Composable
+private fun QueueWaitEstimateText(queueWaitStatus: QueueWaitStatus?) {
+    val label = when (queueWaitStatus) {
+        is QueueWaitStatus.Estimate -> {
+            if (queueWaitStatus.lowMinutes >= 61) {
+                stringResource(R.string.queue_wait_over_hour)
+            } else if (queueWaitStatus.lowMinutes == queueWaitStatus.highMinutes) {
+                stringResource(R.string.queue_wait_single_min, queueWaitStatus.lowMinutes)
+            } else {
+                stringResource(R.string.queue_wait_range_min, queueWaitStatus.lowMinutes, queueWaitStatus.highMinutes)
+            }
+        }
+        QueueWaitStatus.Holding -> stringResource(R.string.queue_wait_holding)
+        null -> null
+    } ?: return
+    Text(
+        text = label,
+        color = TextMuted,
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center,
+    )
+}
+
 private fun QueueStatusPanel(
     game: GameInfo?,
     queueCopy: String,
     queuePosition: Int?,
+    queueWaitStatus: QueueWaitStatus? = null,
     error: String?,
     compact: Boolean,
     onMinimize: () -> Unit,
@@ -13300,6 +13331,7 @@ private fun QueueStatusPanel(
                 queuePosition = queuePosition,
                 compact = true,
             )
+            QueueWaitEstimateText(queueWaitStatus = queueWaitStatus)
             Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth(0.9f))
             Spacer(Modifier.height(12.dp))
@@ -13370,6 +13402,7 @@ private fun QueueStatusPanel(
                 compact = false,
                 bigNumber = true,
             )
+            QueueWaitEstimateText(queueWaitStatus = queueWaitStatus)
             Spacer(Modifier.height(16.dp))
             LinearProgressIndicator(
                 modifier = Modifier

@@ -138,6 +138,7 @@ internal fun AppDataSettingsPanel(viewModel: OpenNowViewModel) {
                 Text(stringResource(R.string.settings_appdata_reset_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        SettingsBackupPanel(viewModel = viewModel)
     }
 }
 

@@ -805,4 +805,26 @@
     <string name="touch_keyboard_remove_key">Remove</string>
     <string name="touch_keyboard_edit_button">Edit %1$s</string>
     <string name="touch_keyboard_button_label">Button label</string>
+    <!-- v1.1.0: Settings Backup, Gyroscope Aim, Queue ETA -->
+    <string name="settings_backup_description">Export all NanaPlay settings to a JSON file, or restore a previous backup.</string>
+    <string name="settings_backup_create">Backup settings</string>
+    <string name="settings_backup_restore">Restore backup</string>
+    <string name="settings_backup_saved">Settings backup saved</string>
+    <string name="settings_backup_save_failed">Failed to save settings backup</string>
+    <string name="settings_backup_invalid">Invalid or unsupported settings backup file</string>
+    <string name="settings_backup_restore_title">Restore settings backup?</string>
+    <string name="settings_backup_restore_confirm">This will replace your current NanaPlay settings with the selected backup file.</string>
+    <string name="settings_backup_restored">Settings restored</string>
+    <string name="settings_backup_restore_failed">Failed to restore settings backup</string>
+    <string name="settings_gyroscope_aim">Gyroscope aim</string>
+    <string name="settings_gyroscope_aim_desc">Tilt your device to aim the camera as smooth relative mouse movement while streaming.</string>
+    <string name="settings_gyroscope_sensitivity">Gyroscope sensitivity</string>
+    <string name="settings_gyroscope_deadzone">Gyroscope dead zone</string>
+    <string name="settings_gyroscope_smoothing">Gyroscope smoothing</string>
+    <string name="settings_gyroscope_invert_x">Invert horizontal gyro</string>
+    <string name="settings_gyroscope_invert_y">Invert vertical gyro</string>
+    <string name="queue_wait_range_min">Est. wait: ~%1$d–%2$d min</string>
+    <string name="queue_wait_single_min">Est. wait: ~%1$d min</string>
+    <string name="queue_wait_over_hour">Est. wait: &gt;60 min</string>
+    <string name="queue_wait_holding">Queue movement paused…</string>
 </resources>

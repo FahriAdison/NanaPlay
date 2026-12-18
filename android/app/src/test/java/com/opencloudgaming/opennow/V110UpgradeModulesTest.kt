@@ -37,7 +37,9 @@ class V110UpgradeModulesTest {
         assertTrue(status.lowMinutes >= 1)
         assertTrue(status.highMinutes >= status.lowMinutes)
 
-        val holding = estimator.observe(80, 150_000L)
+        estimator.observe(80, 80_000L)
+        estimator.observe(80, 110_000L)
+        val holding = estimator.observe(80, 145_000L)
         assertEquals(QueueWaitStatus.Holding, holding?.status)
     }
 

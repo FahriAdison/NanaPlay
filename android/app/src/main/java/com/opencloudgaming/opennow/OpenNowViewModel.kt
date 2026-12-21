@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -162,6 +163,8 @@ data class OpenNowUiState(
     val loadingAccountConnectors: Boolean = false,
     val connectorActionStore: String? = null,
     val regions: List<StreamRegion> = emptyList(),
+    val regionPings: Map<String, Long?> = emptyMap(),
+    val regionPingsLoading: Boolean = false,
     val games: List<GameInfo> = emptyList(),
     val libraryGames: List<GameInfo> = emptyList(),
     val queuedGameKeys: List<String> = emptyList(),
@@ -1782,6 +1785,66 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 streamPreset = StreamPreset.Custom,
             )
         }
+    }
+
+    fun updateDlssOverrides(transform: (DlssOverrides) -> DlssOverrides) {
+        settingsStore.update { current ->
+            current.copy(dlssOverrides = transform(current.dlssOverrides).normalized())
+        }
+    }
+
+    private fun dlssOverridesRequest(): JsonObject? {
+        val snapshot = state.value
+        if (snapshot.authSession == null) return null
+        return snapshot.settings.dlssOverrides.sessionRequest(snapshot.subscriptionInfo?.dlssOverrideEntitlements)
+    }
+
+    fun refreshRegionPings() {
+        val snapshot = state.value
+        if (snapshot.regionPingsLoading || snapshot.regions.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(regionPingsLoading = true) }
+            val pings = runCatching {
+                withContext(Dispatchers.IO) {
+                    printedWasteRepository.pingRegions(snapshot.regions).associate { it.url to it.pingMs }
+                }
+            }.getOrDefault(emptyMap())
+            _state.update { current ->
+                current.copy(
+                    regionPings = if (pings.isNotEmpty()) pings else current.regionPings,
+                    regionPingsLoading = false,
+                )
+            }
+        }
+    }
+
+    suspend fun runNetworkDiagnostics(
+        includeSpeed: Boolean,
+        onStep: (NetworkTestStep) -> Unit,
+    ): NetworkTestResult {
+        val snapshot = state.value
+        val session = snapshot.authSession
+        val provider = session?.provider ?: snapshot.selectedProvider
+        val token = session?.let { runCatching { accountConnectorAuthToken(it) }.getOrNull() }
+        val result = testGfnNetwork(
+            context = getApplication(),
+            http = http,
+            provider = provider,
+            token = token,
+            fallbackRegions = snapshot.regions,
+            includeSpeed = includeSpeed,
+            onStep = onStep,
+        )
+        if (result.regions.isNotEmpty()) {
+            val measuredPings = result.regions.associate { it.region.url to it.ping }
+            _state.update { current ->
+                current.copy(
+                    regions = current.regions.ifEmpty { result.regions.map { it.region } },
+                    regionPings = current.regionPings + measuredPings,
+                )
+            }
+        }
+        return result
     }
 
     fun applyStreamPreset(preset: StreamPreset) {
@@ -4220,6 +4283,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 active = active,
                 settings = settings,
                 appLaunchMode = appLaunchMode,
+                dlssOverrides = dlssOverridesRequest(),
             )
         } catch (error: SessionClaimNotReadyException) {
             val fallback = active.toPendingSession(zone = "prod")
@@ -4605,6 +4669,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     settings = settings,
                     accountLinked = accountLinked,
                     appLaunchMode = appLaunchMode,
+                    dlssOverrides = dlssOverridesRequest(),
                 )
             }
             if (result.isSuccess) {

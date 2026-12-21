@@ -332,7 +332,11 @@ private fun monitorSettings(
         put("dpi", if (desktopMonitorDescriptor) 100 else 0)
     }
 
-private fun requestedStreamingFeatures(settings: StreamSettings, profile: StreamRequestProfile): JsonObject =
+private fun requestedStreamingFeatures(
+    settings: StreamSettings,
+    profile: StreamRequestProfile,
+    dlssOverrides: JsonObject? = null,
+): JsonObject =
     buildJsonObject {
         put("reflex", settings.enableCloudGsync || settings.fps >= 120)
         put("bitDepth", profile.bitDepth)
@@ -351,6 +355,7 @@ private fun requestedStreamingFeatures(settings: StreamSettings, profile: Stream
         put("hudStreamingMode", 0)
         put("sdrColorSpace", 2)
         put("hdrColorSpace", if (profile.hdrEnabled) 4 else 0)
+        dlssOverrides?.let { put("dlssOverrides", it) }
     }
 
 private fun baseWebRtcSessionMetadata(): JsonArray = buildJsonArray {
@@ -453,6 +458,7 @@ internal fun buildMinimalClaimRequestBody(
     settings: StreamSettings? = null,
     physicalDisplayResolution: Pair<Int, Int>? = null,
     appLaunchMode: Int = GfnAppLaunchMode.GAMEPAD_FRIENDLY,
+    dlssOverrides: JsonObject? = null,
 ): JsonObject {
     val profile = settings?.requestProfile()
     val browserIdentity = CloudMatchBrowserIdentity
@@ -511,7 +517,7 @@ internal fun buildMinimalClaimRequestBody(
             put("secureRTSPSupported", false)
             put("userAge", 26)
             if (settings != null && profile != null) {
-                put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile))
+                put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile, dlssOverrides))
             }
         }
         putJsonArray("metaData") {}
@@ -2136,6 +2142,10 @@ class GfnSubscriptionRepository(
             .build()
         val (code, text) = http.awaitText(request)
         if (code !in 200..299) return SubscriptionInfo()
+        return parseSubscriptionResponse(text)
+    }
+
+    internal fun parseSubscriptionResponse(text: String): SubscriptionInfo {
         val data = OpenNowJson.parseToJsonElement(text).jsonObject
         val allotted = data.double("allottedTimeInMinutes") ?: 0.0
         val purchased = data.double("purchasedTimeInMinutes") ?: 0.0
@@ -2170,6 +2180,7 @@ class GfnSubscriptionRepository(
             isUnlimited = data.string("subType") == "UNLIMITED",
             storageAddon = storageAddon,
             entitledResolutions = resolutions,
+            dlssOverrideEntitlements = DlssOverrideEntitlements.fromSubscription(data),
         )
     }
 
@@ -2439,22 +2450,11 @@ class PrintedWasteRepository(
     suspend fun pingRegions(regions: List<StreamRegion>): List<PingResult> = coroutineScope {
         regions.map { region ->
             async(Dispatchers.IO) {
-                val url = region.url.toHttpUrlOrNull()
-                    ?: return@async PingResult(region.url, error = "Invalid URL")
-                val hostname = url.host
-                val port = if (url.isHttps) 443 else 80
-                val validPings = mutableListOf<Long>()
-
-                // The selector waits for the slowest region, so multi-second probes make
-                // one unreachable edge look like a frozen queue screen. A short warm-up
-                // plus two samples is enough to rank playable streaming regions while
-                // bounding the entire parallel pass to roughly two seconds.
-                tcpPing(hostname, port, timeoutMs = 750)
-                repeat(2) { index ->
-                    if (index > 0) delay(50)
-                    tcpPing(hostname, port, timeoutMs = 750)?.let(validPings::add)
+                if (region.url.toHttpUrlOrNull() == null) {
+                    return@async PingResult(region.url, error = "Invalid URL")
                 }
-
+                // Warm-up plus two timed probes after resolving DNS once outside the timer.
+                val validPings = regionPingSamples(region.url, count = 2, warmUp = true)
                 if (validPings.isEmpty()) {
                     PingResult(region.url, error = "All ping tests failed")
                 } else {
@@ -2463,15 +2463,6 @@ class PrintedWasteRepository(
             }
         }.map { it.await() }
     }
-
-    private fun tcpPing(hostname: String, port: Int, timeoutMs: Int): Long? =
-        runCatching {
-            Socket().use { socket ->
-                val start = System.nanoTime()
-                socket.connect(InetSocketAddress(hostname, port), timeoutMs)
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-            }
-        }.getOrNull()
 }
 
 data class GfnSessionDiagnosticResponse(
@@ -2501,6 +2492,7 @@ class GfnSessionRepository(
         // Decided here and never again: the host provisions its virtual input devices from this,
         // so a session created without it cannot be given a touchscreen later.
         appLaunchMode: Int = GfnAppLaunchMode.GAMEPAD_FRIENDLY,
+        dlssOverrides: JsonObject? = null,
     ): SessionInfo {
         require(appId.all(Char::isDigit)) { "Invalid launch appId '$appId'." }
         val clientId = UUID.randomUUID().toString()
@@ -2514,6 +2506,7 @@ class GfnSessionRepository(
             deviceId = deviceId,
             physicalDisplayResolution = physicalDisplayResolutionProvider(),
             appLaunchMode = appLaunchMode,
+            dlssOverrides = dlssOverrides,
         )
         val url = "$base/v2/session?keyboardLayout=${encoded(settings.keyboardLayout)}&languageCode=${encoded(settings.gameLanguage)}"
         val host = Uri.parse(base).host.orEmpty()
@@ -2682,6 +2675,7 @@ class GfnSessionRepository(
         active: ActiveSessionInfo,
         settings: StreamSettings,
         appLaunchMode: Int = GfnAppLaunchMode.GAMEPAD_FRIENDLY,
+        dlssOverrides: JsonObject? = null,
     ): SessionInfo {
         val deviceId = authStore.stableDeviceId()
         val clientId = UUID.randomUUID().toString()
@@ -2734,6 +2728,7 @@ class GfnSessionRepository(
                 settings = settings,
                 physicalDisplayResolution = physicalDisplayResolutionProvider(),
                 appLaunchMode = appLaunchMode,
+                dlssOverrides = dlssOverrides,
             )
             val claimRequest = Request.Builder()
                 .url("$sessionBase/v2/session/${active.sessionId}?keyboardLayout=${encoded(settings.keyboardLayout)}&languageCode=${encoded(settings.gameLanguage)}")
@@ -2918,6 +2913,7 @@ class GfnSessionRepository(
             deviceId: String,
             physicalDisplayResolution: Pair<Int, Int>?,
             appLaunchMode: Int,
+            dlssOverrides: JsonObject? = null,
         ): JsonObject {
             val profile = settings.requestProfile()
             val browserIdentity = CloudMatchBrowserIdentity
@@ -2964,7 +2960,7 @@ class GfnSessionRepository(
                         if (useBrowserIdentity) browserIdentity.PERSIST_GAME_SETTINGS else CloudMatchDesktopIdentity.PERSIST_GAME_SETTINGS,
                     )
                     put("userAge", 26)
-                    put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile))
+                    put("requestedStreamingFeatures", requestedStreamingFeatures(settings, profile, dlssOverrides))
                 }
             }
         }
@@ -2976,8 +2972,9 @@ class GfnSessionRepository(
         settings: StreamSettings,
         physicalDisplayResolution: Pair<Int, Int>?,
         appLaunchMode: Int,
+        dlssOverrides: JsonObject? = null,
     ): JsonObject =
-        buildMinimalClaimRequestBody(appId, deviceId, settings, physicalDisplayResolution, appLaunchMode)
+        buildMinimalClaimRequestBody(appId, deviceId, settings, physicalDisplayResolution, appLaunchMode, dlssOverrides)
 
     private suspend fun toSessionInfo(zone: String, base: String, payload: JsonObject, clientId: String, deviceId: String): SessionInfo {
         val requestStatus = payload.obj("requestStatus")

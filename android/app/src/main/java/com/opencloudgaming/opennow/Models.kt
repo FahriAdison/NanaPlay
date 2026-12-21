@@ -472,6 +472,8 @@ data class AppSettings(
      * Added in 1.0.43.
      */
     val perGameSettings: Map<String, StreamSettings> = emptyMap(),
+    /** Global GeForce NOW DLSS override settings applied to new sessions when entitled. */
+    val dlssOverrides: DlssOverrides = DlssOverrides(),
 )
 
 internal const val MIN_GAME_CARD_SCALE = 0.75f
@@ -1150,6 +1152,7 @@ data class SubscriptionInfo(
     val isUnlimited: Boolean = false,
     val storageAddon: StorageAddon? = null,
     val entitledResolutions: List<EntitledResolution> = emptyList(),
+    val dlssOverrideEntitlements: DlssOverrideEntitlements? = null,
 )
 
 @Serializable

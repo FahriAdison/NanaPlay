@@ -457,6 +457,7 @@ internal fun AppSettings.normalizedForAndroid(): AppSettings {
             perGameSettings = perGameSettings.mapValues { (_, override) ->
                 override.normalizedStreamForAndroid()
             },
+            dlssOverrides = dlssOverrides.normalized(),
             posterSizeScale = posterSizeScale.coerceIn(MIN_GAME_CARD_SCALE, MAX_GAME_CARD_SCALE),
             androidTouch = androidTouch.normalizedTouchControls(),
             streamIntroMusic = streamIntroMusic,

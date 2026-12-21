@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,7 +41,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -135,6 +138,7 @@ private enum class SettingsCategory(
     Input(R.string.settings_category_input, R.string.settings_category_input_summary, Icons.Outlined.SportsEsports),
     Interface(R.string.settings_category_interface, R.string.settings_category_interface_summary, Icons.Outlined.Palette),
     Account(R.string.settings_category_account, R.string.settings_category_account_summary, Icons.Outlined.Person),
+    TestNetwork(R.string.settings_test_network, R.string.settings_test_network_summary, Icons.Outlined.Speed),
     Advanced(R.string.settings_category_advanced, R.string.settings_category_advanced_summary, Icons.Outlined.Science),
     About(R.string.settings_category_about, R.string.settings_category_about_summary, Icons.Outlined.Info),
 }
@@ -396,6 +400,7 @@ private fun SettingsBody(
                 viewModel = viewModel,
                 searchQuery = searchQuery,
                 selectedCategory = null,
+                onSelectCategory = onSelectCategory,
                 showSessionProxyWarning = showSessionProxyWarning,
             )
         }
@@ -431,6 +436,7 @@ private fun SettingsBody(
                         viewModel = viewModel,
                         searchQuery = searchQuery,
                         selectedCategory = selectedCategory,
+                        onSelectCategory = onSelectCategory,
                         showSessionProxyWarning = showSessionProxyWarning,
                     )
                 }
@@ -445,6 +451,7 @@ private fun SettingsContent(
     viewModel: OpenNowViewModel,
     searchQuery: String,
     selectedCategory: SettingsCategory?,
+    onSelectCategory: (SettingsCategory) -> Unit,
     showSessionProxyWarning: () -> Unit,
 ) {
     val settings = state.settings
@@ -706,9 +713,46 @@ private fun SettingsContent(
                         viewModel.updateStreamSettings { s -> s.copy(streamSharpeningAmount = it) }
                     }
                 }
-                ChoiceRow(stringResource(R.string.settings_region), listOf(stringResource(R.string.option_auto)) + state.regions.map { it.name }, state.regions.firstOrNull { it.url == settings.stream.region }?.name ?: stringResource(R.string.option_auto)) { label ->
-                    val url = state.regions.firstOrNull { it.name == label }?.url.orEmpty()
+                val autoLabel = stringResource(R.string.option_auto)
+                val selectedRegion = state.regions.firstOrNull { it.url == settings.stream.region }
+                val selectedRegionPing = selectedRegion?.let { state.regionPings[it.url] }
+                val regionOptions = buildList {
+                    add(ChoiceMenuOption(value = "", label = autoLabel))
+                    state.regions.forEach { region ->
+                        add(
+                            ChoiceMenuOption(
+                                value = region.url,
+                                label = region.name,
+                                badge = state.regionPings[region.url]?.let { stringResource(R.string.network_test_ping, it) },
+                            ),
+                        )
+                    }
+                }
+                ChoiceMenuRow(
+                    label = stringResource(R.string.settings_region),
+                    options = regionOptions,
+                    selectedLabel = selectedRegion?.name ?: autoLabel,
+                    description = selectedRegionPing?.let { stringResource(R.string.network_test_ping, it) },
+                ) { url ->
                     viewModel.updateStreamSettings { s -> s.copy(region = url) }
+                }
+                if (state.regions.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = viewModel::refreshRegionPings,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        enabled = !state.regionPingsLoading,
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                        Text(
+                            stringResource(
+                                if (state.regionPingsLoading) R.string.settings_region_ping_checking
+                                else R.string.settings_region_ping_refresh,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 SettingSwitch(stringResource(R.string.settings_session_proxy), settings.stream.sessionProxyEnabled) { enabled ->
                     if (enabled) {
@@ -761,6 +805,14 @@ private fun SettingsContent(
                 ) { enabled ->
                     viewModel.updateSettings(settings.copy(nativeLowLatencyDecoder = enabled))
                 }
+            }
+    CategorySettingsSection(selectedCategory, SettingsCategory.Stream, searchQuery, stringResource(R.string.settings_dlss_overrides), "dlss", "upscaling", "super resolution", "frame generation", "ray reconstruction", "dlaa", "preset", "model", "multiplier") {
+                DlssOverrideSettings(
+                    overrides = settings.dlssOverrides,
+                    subscription = state.subscriptionInfo,
+                    signedIn = state.authSession != null,
+                    onChange = viewModel::updateDlssOverrides,
+                )
             }
     CategorySettingsSection(selectedCategory, SettingsCategory.Input, searchQuery, "Input", "input", "microphone", "mic", "voice", "audio", "mouse", "sensitivity", "acceleration", "keyboard", "layout", "language", "clipboard", "paste", "rumble", "touch", "finger", "opacity", "edge", "padding", "offset", "controls", "stick", "joystick", "analog", "dynamic", "dead zone", "button", "overlay", "shortcut") {
                 SettingSwitch(
@@ -1164,6 +1216,13 @@ private fun SettingsContent(
             }
     CategorySettingsSection(selectedCategory, SettingsCategory.Account, searchQuery, "Account", "account", "login", "logout", "sign in", "saved", "provider", "membership", "subscription") {
                 AccountSettingsPanel(state = state, viewModel = viewModel)
+            }
+    CategorySettingsSection(selectedCategory, SettingsCategory.TestNetwork, searchQuery, stringResource(R.string.settings_test_network), "network", "test", "ping", "speed", "udp", "stun", "jitter", "latency", "region", "cloudflare", "download", "upload") {
+                NetworkTestPanel(
+                    stream = settings.stream,
+                    onOpenStream = { onSelectCategory(SettingsCategory.Stream) },
+                    test = viewModel::runNetworkDiagnostics,
+                )
             }
     CategorySettingsSection(selectedCategory, SettingsCategory.Advanced, searchQuery, stringResource(R.string.settings_experimental_streaming), "experimental", "stream", "l4s", "cloud g-sync", "gsync", "vrr", "session", "launch", "failure") {
                 Text(

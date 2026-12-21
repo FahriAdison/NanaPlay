@@ -1818,7 +1818,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    suspend fun runNetworkDiagnostics(
+    internal suspend fun runNetworkDiagnostics(
         includeSpeed: Boolean,
         onStep: (NetworkTestStep) -> Unit,
     ): NetworkTestResult {

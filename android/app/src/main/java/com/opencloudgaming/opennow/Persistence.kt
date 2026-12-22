@@ -780,8 +780,6 @@ class CatalogCacheStore(context: Context) {
 class QueuedGameStore(context: Context) {
     private val prefs = ExternalPrefs.get(context, STORE_NAME)
     private val lock = Any()
-    private var writeRevision = 0L
-    private var committedRevision = 0L
 
     fun load(): List<String> {
         val raw = prefs.getString(KEY_QUEUED_GAME_KEYS, null) ?: return emptyList()

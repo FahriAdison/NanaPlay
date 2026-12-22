@@ -4852,7 +4852,9 @@ class NativeStreamClient(
             return true
         }
         val flushedMove = synchronized(nativeTouchMoveLimiter) {
-            nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime())
+            nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime()).also {
+                nativeTouchMoveLimiter.clearLastSent()
+            }
         }
         if (flushedMove != null) {
             inputEncoder.encodeTouchBatch(flushedMove)?.let { movePacket ->
@@ -5398,10 +5400,10 @@ class NativeStreamClient(
         dlssStats.clear()
         mouseMoveFlushJob?.cancel()
         mouseMoveFlushJob = null
-        mouseMoveBurstLimiter.reset()
+        synchronized(mouseMoveBurstLimiter) { mouseMoveBurstLimiter.reset() }
         nativeTouchMoveFlushJob?.cancel()
         nativeTouchMoveFlushJob = null
-        nativeTouchMoveLimiter.reset()
+        synchronized(nativeTouchMoveLimiter) { nativeTouchMoveLimiter.reset() }
         gyroscopeMotionAccumulator.reset()
         disposeDataChannel(oldReliableInput)
         disposeDataChannel(oldPartiallyReliableInput)

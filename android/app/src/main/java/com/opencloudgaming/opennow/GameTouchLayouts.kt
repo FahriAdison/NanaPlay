@@ -164,6 +164,7 @@ internal fun importGameTouchLayout(rawCode: String): SharedGameTouchLayout? {
         trimmed
     }
     val decoded = runCatching { OpenNowJson.decodeFromString<SharedGameTouchLayout>(json) }.getOrNull() ?: return null
+    if (decoded.version != 1) return null
     val cleanName = cleanLayoutName(decoded.name)
     if (cleanName.isEmpty()) return null
     return decoded.copy(

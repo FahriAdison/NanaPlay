@@ -29,6 +29,7 @@ object NanaAnnouncements {
 
     internal const val SOURCE_URL =
         "https://raw.githubusercontent.com/FahriAdison/NanaPlay/main/announcements.json"
+    private const val MAX_ANNOUNCEMENTS_BYTES = 128 * 1024
 
     /**
      * 1.0.47: IDs that are retired and never shown to anyone (outdated announcements).
@@ -63,11 +64,27 @@ object NanaAnnouncements {
                     .build()
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext emptyList<NanaAnnouncement>()
-                    val body = response.body?.string().orEmpty()
+                    val body = readBoundedBody(response.body) ?: return@withContext emptyList()
                     parse(body, dismissedIds)
                 }
             }.getOrDefault(emptyList())
         }
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody): String? {
+        val contentLength = body.contentLength()
+        if (contentLength > MAX_ANNOUNCEMENTS_BYTES) return null
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        body.byteStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (output.size() + read > MAX_ANNOUNCEMENTS_BYTES) return null
+                output.write(buffer, 0, read)
+            }
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
 
     private fun parse(body: String, dismissedIds: Set<String>): List<NanaAnnouncement> {
         val out = ArrayList<NanaAnnouncement>()

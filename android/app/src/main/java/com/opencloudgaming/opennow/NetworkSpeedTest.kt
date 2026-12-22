@@ -107,7 +107,7 @@ internal class NetworkSpeedTest(
                             received
                         }
                         val elapsed = System.nanoTime() - start
-                        if (start == 0L || elapsed <= 0) null else (bytes * 8_000_000L / elapsed).toInt()
+                        if (start == 0L || elapsed <= 0) null else calculateSpeedKbps(bytes.toLong(), elapsed)
                     }
                 } catch (_: IOException) {
                     null
@@ -116,4 +116,9 @@ internal class NetworkSpeedTest(
             }
         })
     }
+}
+
+internal fun calculateSpeedKbps(bytes: Long, elapsedNanos: Long): Int? {
+    if (bytes < 0L || elapsedNanos <= 0L) return null
+    return (bytes * 8_000_000L / elapsedNanos).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 }

@@ -14,8 +14,8 @@ internal class GamepadStateBurstLimiter(
         require(minimumIntervalMs > 0L)
     }
 
-    private var lastSentAtMs: Long? = null
-    private var pendingControllerId: Int? = null
+    private val lastSentAtByController = mutableMapOf<Int, Long>()
+    private val pendingControllerIds = linkedSetOf<Int>()
     private val motionControlsByController = mutableMapOf<Int, Long>()
     private val neutralSticksByController = mutableMapOf<Int, Int>()
 
@@ -33,32 +33,36 @@ internal class GamepadStateBurstLimiter(
         val previousNeutralSticks = neutralSticks?.let { neutralSticksByController.put(controllerId, it) }
         val stickReleased = neutralSticks != null && previousNeutralSticks != null &&
             (neutralSticks and previousNeutralSticks.inv()) != 0
-        val lastSent = lastSentAtMs
+        val lastSent = lastSentAtByController[controllerId]
         if (controlsChanged || stickReleased || lastSent == null || nowMs - lastSent >= minimumIntervalMs) {
-            pendingControllerId = null
-            lastSentAtMs = nowMs
+            pendingControllerIds.remove(controllerId)
+            lastSentAtByController[controllerId] = nowMs
             return controllerId
         }
-        pendingControllerId = controllerId
+        pendingControllerIds.add(controllerId)
         return null
     }
 
     fun delayUntilFlushMs(nowMs: Long): Long? {
-        if (pendingControllerId == null) return null
-        val lastSent = lastSentAtMs ?: return 0L
-        return (minimumIntervalMs - (nowMs - lastSent)).coerceAtLeast(0L)
+        if (pendingControllerIds.isEmpty()) return null
+        return pendingControllerIds.minOf { controllerId ->
+            val lastSent = lastSentAtByController[controllerId] ?: return@minOf 0L
+            (minimumIntervalMs - (nowMs - lastSent)).coerceAtLeast(0L)
+        }
     }
 
     fun flush(nowMs: Long): Int? {
-        val controllerId = pendingControllerId ?: return null
-        pendingControllerId = null
-        lastSentAtMs = nowMs
+        val iterator = pendingControllerIds.iterator()
+        if (!iterator.hasNext()) return null
+        val controllerId = iterator.next()
+        iterator.remove()
+        lastSentAtByController[controllerId] = nowMs
         return controllerId
     }
 
     fun reset() {
-        lastSentAtMs = null
-        pendingControllerId = null
+        lastSentAtByController.clear()
+        pendingControllerIds.clear()
         motionControlsByController.clear()
         neutralSticksByController.clear()
     }

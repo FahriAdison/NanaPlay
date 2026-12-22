@@ -1863,7 +1863,7 @@ class GfnCatalogRepository(
                 GameInfo(
                     id = id,
                     uuid = id,
-                    launchAppId = id.takeIf { it.all(Char::isDigit) },
+                    launchAppId = id.takeIf { it.isNumeric() },
                     title = title,
                     imageUrl = posterUrl,
                     tvCardImageUrl = posterUrl,
@@ -1878,7 +1878,7 @@ class GfnCatalogRepository(
     }
 
     suspend fun resolveLaunchAppId(token: String, appIdOrUuid: String, providerStreamingBaseUrl: String): String? {
-        if (appIdOrUuid.all(Char::isDigit)) return appIdOrUuid
+        if (appIdOrUuid.isNumeric()) return appIdOrUuid
         val vpcId = getVpcId(token, providerStreamingBaseUrl)
         val meta = fetchAppMetaData(token, listOf(appIdOrUuid), vpcId)
         return meta.firstOrNull()?.let(::resolveNumericAppId)
@@ -2064,7 +2064,7 @@ class GfnCatalogRepository(
     private fun resolveNumericAppId(app: JsonObject): String? {
         val variants = app.arr("variants")?.mapNotNull { it.asObject() }.orEmpty()
         val selected = variants.firstOrNull { it.obj("gfn")?.obj("library")?.boolean("selected") == true }?.string("id")
-        return selected?.takeIf { it.all(Char::isDigit) }
+        return selected?.takeIf { it.isNumeric() }
             ?: variants.firstNotNullOfOrNull { it.string("id")?.takeIf { value -> value.isNumeric() } }
             ?: app.string("id")?.takeIf { value -> value.isNumeric() }
     }
@@ -2595,7 +2595,7 @@ class GfnSessionRepository(
         appLaunchMode: Int = GfnAppLaunchMode.GAMEPAD_FRIENDLY,
         dlssOverrides: JsonObject? = null,
     ): SessionInfo {
-        require(appId.all(Char::isDigit)) { "Invalid launch appId '$appId'." }
+        require(appId.isNumeric()) { "Invalid launch appId '$appId'." }
         val clientId = UUID.randomUUID().toString()
         val deviceId = authStore.stableDeviceId()
         val base = resolveLaunchSessionBaseUrl(token, resolveStreamingBaseUrl(zone, streamingBaseUrl))
@@ -2628,7 +2628,20 @@ class GfnSessionRepository(
             .build()
         val (code, text) = requestHttp.awaitText(request)
         recordDiagnosticResponse("session.create", request, code, text)
-        val payload = OpenNowJson.parseToJsonElement(text).jsonObject
+        val payload = runCatching { OpenNowJson.parseToJsonElement(text).jsonObject }.getOrNull()
+        val requestStatus = payload?.obj("requestStatus")
+        val statusCode = requestStatus?.int("statusCode")
+        if (statusCode != null && statusCode != 1) {
+            throw CloudMatchRequestStatusException(
+                statusCode = statusCode,
+                statusDescription = requestStatus.string("statusDescription"),
+                unifiedErrorCode = requestStatus.string("unifiedErrorCode"),
+            )
+        }
+        if (code !in 200..299) {
+            throw CloudMatchHttpException(code, "Session creation failed (HTTP $code).")
+        }
+        requireNotNull(payload) { "Session creation returned an invalid JSON response." }
         return toSessionInfo(zone, base, payload, clientId, deviceId)
     }
 
@@ -3395,4 +3408,4 @@ suspend fun fetchDynamicRegions(
 }
 
 private fun String.normalizedTitleKey(): String = trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
-private fun String.isNumeric(): Boolean = all(Char::isDigit)
+internal fun String.isNumeric(): Boolean = isNotEmpty() && all(Char::isDigit)

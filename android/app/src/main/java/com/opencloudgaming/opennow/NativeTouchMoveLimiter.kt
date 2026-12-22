@@ -57,6 +57,10 @@ internal class NativeTouchMoveLimiter {
         return snapshot
     }
 
+    fun clearLastSent() {
+        lastSent = null
+    }
+
     fun reset() {
         lastSentAtMs = null
         lastSent = null

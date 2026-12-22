@@ -82,16 +82,17 @@ internal fun MobileGyroscopeAim(
     active: Boolean,
 ) {
     val view = LocalView.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val sensorManager = remember(view.context) {
         view.context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     }
     val sensor = remember(sensorManager) { sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) }
-    val currentRotation = rememberUpdatedState(view.display?.rotation ?: Surface.ROTATION_0)
 
     DisposableEffect(
         client,
         sensorManager,
         sensor,
+        lifecycleOwner,
         active,
         settings.gyroscopeEnabled,
         settings.gyroscopeSensitivity,
@@ -109,13 +110,14 @@ internal fun MobileGyroscopeAim(
 
         var filtered = Offset.Zero
         var previousTimestampNs = 0L
+        var registered = false
         val smoothing = settings.gyroscopeSmoothing.coerceIn(0f, 0.9f)
-        client.beginGyroscopeMouseAim()
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 if (event.values.size < 2) return
+                val liveRotation = view.display?.rotation ?: Surface.ROTATION_0
                 val sample = gyroscopeAimForScreen(
-                    rotation = currentRotation.value,
+                    rotation = liveRotation,
                     angularVelocityX = event.values[0],
                     angularVelocityY = event.values[1],
                     sensitivity = settings.gyroscopeSensitivity,
@@ -143,15 +145,43 @@ internal fun MobileGyroscopeAim(
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-        val registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
-        if (registered) {
-            NativeInputDiagnostics.add("Mobile gyroscope mouse aiming active")
-        } else {
+        fun registerSensor() {
+            if (registered) return
+            filtered = Offset.Zero
+            previousTimestampNs = 0L
+            client.beginGyroscopeMouseAim()
+            registered = sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            if (registered) {
+                NativeInputDiagnostics.add("Mobile gyroscope mouse aiming active")
+            } else {
+                client.endGyroscopeMouseAim(android.os.SystemClock.uptimeMillis())
+            }
+        }
+        fun unregisterSensor() {
+            if (registered) {
+                sensorManager.unregisterListener(listener)
+                registered = false
+            }
+            filtered = Offset.Zero
+            previousTimestampNs = 0L
             client.endGyroscopeMouseAim(android.os.SystemClock.uptimeMillis())
         }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> registerSensor()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP,
+                -> unregisterSensor()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            registerSensor()
+        }
         onDispose {
-            sensorManager.unregisterListener(listener)
-            client.endGyroscopeMouseAim(android.os.SystemClock.uptimeMillis())
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterSensor()
         }
     }
 }

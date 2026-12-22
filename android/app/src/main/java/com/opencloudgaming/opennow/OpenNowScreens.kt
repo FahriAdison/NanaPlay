@@ -7466,7 +7466,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
             statsVisible = !statsVisible
         }
     }
-    val streamOverlayOpen = controlsOpen || exitConfirmOpen || keyboardOpen || streamGuideOpen || physicalControllerPromptOpen || touchLayoutEditing
+    val streamOverlayOpen = controlsOpen || exitConfirmOpen || keyboardOpen || streamGuideOpen || physicalControllerPromptOpen || touchLayoutEditing || browserOpen
     val externalMousePassthroughActive = streamReady && !streamOverlayOpen
     val handleStreamBack = {
         when {
@@ -7476,6 +7476,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 dismissStreamGuide()
             }
             streamGuideOpen -> dismissStreamGuide()
+            browserOpen -> browserOpen = false
             exitConfirmOpen -> exitConfirmOpen = false
             keyboardOpen -> keyboardOpen = false
             physicalControllerPromptOpen -> physicalControllerPromptOpen = false
@@ -8484,7 +8485,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 (activity as? MainActivity)?.enforceStreamSystemUiFromInput(bypassDebounce = true)
             }
             // NanaPlay 1.0.26: floating in-stream browser (interactive maps, etc.).
-            if (browserOpen) {
+            if (browserOpen && !state.androidPictureInPictureActive) {
                 NanaBrowserPanel(
                     onClose = { browserOpen = false },
                 )

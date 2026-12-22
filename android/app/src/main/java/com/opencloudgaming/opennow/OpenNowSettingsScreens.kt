@@ -465,11 +465,9 @@ private fun SettingsContent(
         val requestedMode = pendingMicrophoneMode
         pendingMicrophoneMode = null
         if (granted && requestedMode != null) {
-            viewModel.updateSettings(
-                settings.copy(
-                    stream = settings.stream.copy(microphoneMode = requestedMode),
-                ),
-            )
+            viewModel.updateStreamSettings { stream ->
+                stream.copy(microphoneMode = requestedMode)
+            }
         } else if (!granted) {
             Toast.makeText(
                 context,
@@ -777,9 +775,9 @@ private fun SettingsContent(
                     )
                 }
                 SettingSwitch(
-                    label = "Persistent reconnect",
+                    label = stringResource(R.string.settings_persistent_reconnect),
                     checked = settings.stream.persistentReconnect,
-                    description = "Keep retrying to resume the stream on poor networks instead of giving up",
+                    description = stringResource(R.string.settings_persistent_reconnect_desc),
                 ) { enabled ->
                     viewModel.updateStreamSettings { s -> s.copy(persistentReconnect = enabled) }
                 }
@@ -884,7 +882,7 @@ private fun SettingsContent(
                 SettingSwitch(
                     label = stringResource(R.string.stream_panel_mouse_mode),
                     checked = settings.controllerMouseEmulation,
-                    description = "Toggle in Stream Controls per session. Left stick moves the cursor, right stick scrolls, A button clicks, B button right-clicks.",
+                    description = stringResource(R.string.settings_mouse_mode_desc),
                 ) { enabled ->
                     viewModel.updateSettings(settings.copy(controllerMouseEmulation = enabled))
                 }
@@ -892,7 +890,7 @@ private fun SettingsContent(
                     Box(Modifier.padding(start = 24.dp)) {
                         Column {
                             NumberSlider(
-                                label = "Mouse sensitivity",
+                                label = stringResource(R.string.settings_mouse_sensitivity),
                                 value = settings.stream.mouseSensitivity,
                                 min = 0.25f,
                                 max = 3f,
@@ -903,14 +901,14 @@ private fun SettingsContent(
                             }
 
                             val scrollHint = when {
-                                settings.stream.mouseScrollSensitivity <= 20 -> "Very fast"
-                                settings.stream.mouseScrollSensitivity <= 40 -> "Standard"
-                                settings.stream.mouseScrollSensitivity <= 60 -> "Precise"
-                                else -> "Slow"
+                                settings.stream.mouseScrollSensitivity <= 20 -> stringResource(R.string.settings_scroll_very_fast)
+                                settings.stream.mouseScrollSensitivity <= 40 -> stringResource(R.string.settings_scroll_standard)
+                                settings.stream.mouseScrollSensitivity <= 60 -> stringResource(R.string.settings_scroll_precise)
+                                else -> stringResource(R.string.settings_scroll_slow)
                             }
 
                             NumberSlider(
-                                label = "Mouse scroll sensitivity",
+                                label = stringResource(R.string.settings_mouse_scroll_sensitivity),
                                 value = settings.stream.mouseScrollSensitivity.toFloat(),
                                 min = 10f,
                                 max = 100f,
@@ -931,16 +929,16 @@ private fun SettingsContent(
                     viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(keyboardModeEnabled = enabled)))
                 }
                 val touchStyleOptions = listOf(
-                    SettingsChoiceOption(TouchControllerStyle.V1.name, "V1 (Solid)"),
-                    SettingsChoiceOption(TouchControllerStyle.V2.name, "V2 (Clean Outline)")
+                    SettingsChoiceOption(TouchControllerStyle.V1.name, stringResource(R.string.settings_touch_style_v1)),
+                    SettingsChoiceOption(TouchControllerStyle.V2.name, stringResource(R.string.settings_touch_style_v2))
                 )
                 ChoiceOptionRow(stringResource(R.string.settings_touch_controller_style), touchStyleOptions, settings.androidTouch.touchControllerStyle.name) { styleName ->
                     val style = TouchControllerStyle.valueOf(styleName)
                     viewModel.updateSettings(settings.copy(androidTouch = settings.androidTouch.copy(touchControllerStyle = style)))
                 }
                 val joystickModeOptions = listOf(
-                    SettingsChoiceOption(TouchJoystickMode.Fixed.name, "Fixed"),
-                    SettingsChoiceOption(TouchJoystickMode.Dynamic.name, "Dynamic"),
+                    SettingsChoiceOption(TouchJoystickMode.Fixed.name, stringResource(R.string.settings_joystick_fixed)),
+                    SettingsChoiceOption(TouchJoystickMode.Dynamic.name, stringResource(R.string.settings_joystick_dynamic)),
                 )
                 ChoiceOptionRow(stringResource(R.string.settings_touch_joystick), joystickModeOptions, settings.androidTouch.joystickMode.name) { modeName ->
                     val mode = TouchJoystickMode.valueOf(modeName)
@@ -954,7 +952,7 @@ private fun SettingsContent(
                     // to it themselves. Auto limits that to games known to react; Always is the escape
                     // hatch for when the built-in list lags behind the catalog.
                     ChoiceMenuRow(
-                        label = "Native touch",
+                        label = stringResource(R.string.settings_native_touch),
                         options = NativeTouchMode.entries.map { mode ->
                             ChoiceMenuOption(value = mode.name, label = nativeTouchModeLabel(mode))
                         },
@@ -967,11 +965,11 @@ private fun SettingsContent(
                         Box(Modifier.padding(start = 24.dp)) {
                             Column {
                                 val scrollSpeedLabel = when {
-                                    settings.androidTouch.nativeTouchScrollScale <= 0.5f -> "Very slow"
-                                    settings.androidTouch.nativeTouchScrollScale <= 0.8f -> "Slow"
-                                    settings.androidTouch.nativeTouchScrollScale <= 1.2f -> "Normal"
-                                    settings.androidTouch.nativeTouchScrollScale <= 1.6f -> "Fast"
-                                    else -> "Very fast"
+                                    settings.androidTouch.nativeTouchScrollScale <= 0.5f -> stringResource(R.string.settings_scroll_very_slow)
+                                    settings.androidTouch.nativeTouchScrollScale <= 0.8f -> stringResource(R.string.settings_scroll_slow)
+                                    settings.androidTouch.nativeTouchScrollScale <= 1.2f -> stringResource(R.string.settings_scroll_normal)
+                                    settings.androidTouch.nativeTouchScrollScale <= 1.6f -> stringResource(R.string.settings_scroll_fast)
+                                    else -> stringResource(R.string.settings_scroll_very_fast)
                                 }
                                 NumberSlider(
                                     label = "Native touch scroll speed",
@@ -1132,12 +1130,14 @@ private fun SettingsContent(
                         viewModel.updateSettings(settings.copy(launchPage = page))
                     }
                 }
+                val classicLabel = stringResource(R.string.settings_ui_theme_classic)
+                val consoleLabel = stringResource(R.string.settings_ui_theme_console)
                 ChoiceRow(
-                    "UI theme",
-                    listOf("Classic", "Console"),
-                    if (settings.consoleModeEnabled) "Console" else "Classic",
+                    stringResource(R.string.settings_ui_theme),
+                    listOf(classicLabel, consoleLabel),
+                    if (settings.consoleModeEnabled) consoleLabel else classicLabel,
                 ) { label ->
-                    viewModel.updateSettings(settings.copy(consoleModeEnabled = label == "Console"))
+                    viewModel.updateSettings(settings.copy(consoleModeEnabled = label == consoleLabel))
                 }
                 SettingSwitch(
                     label = stringResource(R.string.settings_expressive_ui),
@@ -1156,13 +1156,23 @@ private fun SettingsContent(
                     viewModel.updateSettings(settings.copy(tvSafeAreaPaddingDp = value))
                 }
                 SettingSwitch(stringResource(R.string.settings_show_stats), settings.showStatsOnLaunch) { viewModel.updateSettings(settings.copy(showStatsOnLaunch = it)) }
-                ChoiceRow("Status bar appearance", StreamStatsStyle.entries.map { it.label }, settings.streamStatsStyle.label) { label ->
-                    StreamStatsStyle.entries.firstOrNull { it.label == label }?.let { style ->
+                val styleOptions = StreamStatsStyle.entries.map { it to it.localizedLabel() }
+                ChoiceRow(
+                    stringResource(R.string.settings_status_bar_appearance),
+                    styleOptions.map { it.second },
+                    settings.streamStatsStyle.localizedLabel(),
+                ) { label ->
+                    styleOptions.firstOrNull { it.second == label }?.first?.let { style ->
                         viewModel.updateSettings(settings.copy(streamStatsStyle = style))
                     }
                 }
-                ChoiceRow(stringResource(R.string.settings_stats_position), StreamStatsPosition.entries.map { it.label }, settings.streamStatsPosition.label) { label ->
-                    StreamStatsPosition.entries.firstOrNull { it.label == label }?.let { position ->
+                val positionOptions = StreamStatsPosition.entries.map { it to it.localizedLabel() }
+                ChoiceRow(
+                    stringResource(R.string.settings_stats_position),
+                    positionOptions.map { it.second },
+                    settings.streamStatsPosition.localizedLabel(),
+                ) { label ->
+                    positionOptions.firstOrNull { it.second == label }?.first?.let { position ->
                         viewModel.updateSettings(settings.copy(streamStatsPosition = position))
                     }
                 }
@@ -1211,10 +1221,10 @@ private fun SettingsContent(
                     viewModel.updateSettings(settings.copy(quickAccessBarVisible = enabled))
                 }
             }
-    CategorySettingsSection(selectedCategory, SettingsCategory.General, searchQuery, "App Data", "app data", "data", "cache", "clear", "reset", "settings", "tutorial", "guide", "wipe", "relaunch", "fresh install") {
+    CategorySettingsSection(selectedCategory, SettingsCategory.General, searchQuery, stringResource(R.string.settings_section_app_data), "app data", "data", "cache", "clear", "reset", "settings", "tutorial", "guide", "wipe", "relaunch", "fresh install") {
                 AppDataSettingsPanel(viewModel = viewModel)
             }
-    CategorySettingsSection(selectedCategory, SettingsCategory.Account, searchQuery, "Account", "account", "login", "logout", "sign in", "saved", "provider", "membership", "subscription") {
+    CategorySettingsSection(selectedCategory, SettingsCategory.Account, searchQuery, stringResource(R.string.settings_section_account), "account", "login", "logout", "sign in", "saved", "provider", "membership", "subscription") {
                 AccountSettingsPanel(state = state, viewModel = viewModel)
             }
     CategorySettingsSection(selectedCategory, SettingsCategory.TestNetwork, searchQuery, stringResource(R.string.settings_test_network), "network", "test", "ping", "speed", "udp", "stun", "jitter", "latency", "region", "cloudflare", "download", "upload") {
@@ -1285,7 +1295,7 @@ private fun LowPowerStreamWarning(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "This device may struggle with these settings",
+                stringResource(R.string.settings_low_power_title),
                 color = warningColor,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelLarge,
@@ -1296,7 +1306,7 @@ private fun LowPowerStreamWarning(
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                "NanaPlay won't lower these settings just because this device is low-powered. The Recommended preset is the safer option.",
+                stringResource(R.string.settings_low_power_body),
                 color = SettingsTextMuted,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1308,7 +1318,7 @@ private fun LowPowerStreamWarning(
                     onClick = onDismiss,
                 ) {
                     Text(
-                        "Mengerti",
+                        stringResource(R.string.action_got_it),
                         color = warningColor,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1589,14 +1599,18 @@ private fun SettingsAccountCard(state: OpenNowUiState, onClick: () -> Unit) {
         ?: state.savedAccounts.firstOrNull()
     val displayName = account?.displayName?.takeIf { it.isNotBlank() }
         ?: state.authSession?.user?.displayName?.takeIf { it.isNotBlank() }
-        ?: "NVIDIA Account"
+        ?: stringResource(R.string.settings_account_default_name)
     val email = account?.email?.takeIf { it.isNotBlank() }
         ?: state.authSession?.user?.email?.takeIf { it.isNotBlank() }
     val tier = state.subscriptionInfo?.membershipTier?.takeIf { it.isNotBlank() }
         ?: state.authSession?.user?.membershipTier?.takeIf { it.isNotBlank() }
         ?: account?.membershipTier?.takeIf { it.isNotBlank() }
     val detail = listOfNotNull(email, tier).joinToString(" - ").ifBlank {
-        if (state.authSession == null && account == null) "Sign in to sync your GeForce NOW account" else "Manage account"
+        if (state.authSession == null && account == null) {
+            stringResource(R.string.settings_account_sign_in_prompt)
+        } else {
+            stringResource(R.string.settings_account_manage)
+        }
     }
     var focused by remember { mutableStateOf(false) }
     Surface(
@@ -1779,7 +1793,7 @@ private fun SettingsDetailHeader(
                         }
                     }
                     Text(
-                        "BACK",
+                        stringResource(R.string.action_back).uppercase(Locale.getDefault()),
                         color = SettingsText,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.labelSmall,
@@ -1799,7 +1813,7 @@ private fun SettingsDetailHeader(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
-                        contentDescription = "Back",
+                        contentDescription = stringResource(R.string.action_back),
                         tint = SettingsText,
                         modifier = Modifier.size(21.dp),
                     )

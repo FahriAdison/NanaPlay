@@ -28,7 +28,7 @@ private const val QUEUE_SERVICE_TAG = "NanaPlayQueueService"
 private val QUEUE_NOTIFICATION_SMALL_ICON = R.drawable.ic_tab_stream
 
 /** Returns true if the queue wait is over and the game is now launching/loading. */
-private fun isQueueComplete(state: OpenNowUiState): Boolean {
+internal fun isQueueComplete(state: OpenNowUiState): Boolean {
     val queuePosition = queueDisplayPosition(state)
     if (queuePosition != null) return false // Still in queue
     val phase = state.launchPhase
@@ -39,13 +39,41 @@ private fun isQueueComplete(state: OpenNowUiState): Boolean {
         phase.contains("Starting", ignoreCase = true)
 }
 
+internal class QueueReadyAlertTracker {
+    private var sawQueuePosition = false
+    private var alertSent = false
+
+    fun shouldFire(state: OpenNowUiState): Boolean {
+        if (queueDisplayPosition(state) != null) {
+            sawQueuePosition = true
+            alertSent = false
+            return false
+        }
+        return sawQueuePosition && !alertSent && isQueueComplete(state)
+    }
+
+    fun markSent() {
+        alertSent = true
+    }
+
+    fun reset() {
+        sawQueuePosition = false
+        alertSent = false
+    }
+}
+
 class AndroidQueueStatusNotifier(private val context: Context) {
     private val appContext = context.applicationContext
     private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
-    private var serviceStartRequested = false
-    private var queueReadyAlertSent = false
+    private val alertTracker = QueueReadyAlertTracker()
+    @Volatile private var hasPostedOrStarted = false
+    private var fgsStartBlocked = false
     private var lastTitle: String? = null
     private var lastText: String? = null
+
+    internal companion object {
+        @Volatile var serviceStartRequested: Boolean = false
+    }
 
     fun update(state: OpenNowUiState, allowForegroundServiceStart: Boolean = true) {
         if (!shouldShowQueueLaunchStatus(state)) {
@@ -53,15 +81,9 @@ class AndroidQueueStatusNotifier(private val context: Context) {
             return
         }
 
-        // Reset alert tracker when user is actively queuing so it fires again next time queue completes.
-        if (queueDisplayPosition(state) != null) {
-            queueReadyAlertSent = false
-        }
-
-        // Send a one-shot high-priority heads-up alert when queue finishes and game is loading.
-        // The flag is set only after notify() succeeds: if we lack the permission (or the
-        // post fails), the alert must fire again on the next update once it can be shown.
-        if (!queueReadyAlertSent && isQueueComplete(state)) {
+        // Send a one-shot high-priority heads-up alert only after the user actually
+        // waited in a queue, never on direct launches with no queue position.
+        if (alertTracker.shouldFire(state)) {
             if (canPostNotifications()) {
                 runCatching {
                     ensureQueueAlertChannel(appContext)
@@ -69,8 +91,9 @@ class AndroidQueueStatusNotifier(private val context: Context) {
                         QUEUE_ALERT_NOTIFICATION_ID,
                         buildQueueReadyNotification(appContext, state.streamGame?.title ?: "NanaPlay"),
                     )
+                    hasPostedOrStarted = true
                 }.onSuccess {
-                    queueReadyAlertSent = true
+                    alertTracker.markSent()
                 }.onFailure { error ->
                     Log.w(QUEUE_SERVICE_TAG, "Unable to post queue-ready alert notification", error)
                 }
@@ -79,9 +102,12 @@ class AndroidQueueStatusNotifier(private val context: Context) {
 
         val title = state.streamGame?.title ?: "NanaPlay"
         val text = queueLaunchStatusText(state)
+        if (allowForegroundServiceStart) {
+            fgsStartBlocked = false
+        }
         // Dedup: queue text rarely changes between updates — don't restart the foreground
-        // service for an identical notification (same pattern as the stream keepalive notifier).
-        if (serviceStartRequested && lastTitle == title && lastText == text) return
+        // service or re-post the fallback notification for identical content.
+        if ((serviceStartRequested || hasPostedOrStarted) && lastTitle == title && lastText == text) return
 
         ensureChannel()
         val intent = Intent(appContext, AndroidQueueStatusService::class.java).apply {
@@ -89,13 +115,16 @@ class AndroidQueueStatusNotifier(private val context: Context) {
             putExtra(QUEUE_SERVICE_EXTRA_TITLE, title)
             putExtra(QUEUE_SERVICE_EXTRA_TEXT, text)
         }
-        if (!allowForegroundServiceStart) {
+        if (!allowForegroundServiceStart || fgsStartBlocked) {
             if (canPostNotifications()) {
                 runCatching {
                     notificationManager.notify(
                         QUEUE_NOTIFICATION_ID,
                         buildQueueNotification(appContext, title, text),
                     )
+                    hasPostedOrStarted = true
+                    lastTitle = title
+                    lastText = text
                 }.onFailure { notifyError ->
                     Log.w(QUEUE_SERVICE_TAG, "Unable to post background queue notification", notifyError)
                 }
@@ -109,9 +138,13 @@ class AndroidQueueStatusNotifier(private val context: Context) {
                 appContext.startService(intent)
             }
             serviceStartRequested = true
+            hasPostedOrStarted = true
             lastTitle = title
             lastText = text
         }.onFailure { error ->
+            if (error is IllegalStateException) {
+                fgsStartBlocked = true
+            }
             Log.w(QUEUE_SERVICE_TAG, "Unable to start queue foreground service", error)
             if (canPostNotifications()) {
                 runCatching {
@@ -119,6 +152,9 @@ class AndroidQueueStatusNotifier(private val context: Context) {
                         QUEUE_NOTIFICATION_ID,
                         buildQueueNotification(appContext, title, text),
                     )
+                    hasPostedOrStarted = true
+                    lastTitle = title
+                    lastText = text
                 }.onFailure { notifyError ->
                     Log.w(QUEUE_SERVICE_TAG, "Unable to post fallback queue notification", notifyError)
                 }
@@ -127,15 +163,23 @@ class AndroidQueueStatusNotifier(private val context: Context) {
     }
 
     fun cancel() {
+        if (!serviceStartRequested && !hasPostedOrStarted) {
+            alertTracker.reset()
+            return
+        }
         // F-18: stop directly; startService(ACTION_STOP) risks
         // ForegroundServiceStartNotAllowedException on Android 12+ in background.
-        runCatching {
-            appContext.stopService(Intent(appContext, AndroidQueueStatusService::class.java))
-        }.onFailure { error ->
-            Log.w(QUEUE_SERVICE_TAG, "Unable to stop queue foreground service", error)
+        if (serviceStartRequested) {
+            runCatching {
+                appContext.stopService(Intent(appContext, AndroidQueueStatusService::class.java))
+            }.onFailure { error ->
+                Log.w(QUEUE_SERVICE_TAG, "Unable to stop queue foreground service", error)
+            }
         }
         serviceStartRequested = false
-        queueReadyAlertSent = false
+        hasPostedOrStarted = false
+        fgsStartBlocked = false
+        alertTracker.reset()
         lastTitle = null
         lastText = null
         notificationManager.cancel(QUEUE_NOTIFICATION_ID)
@@ -195,6 +239,7 @@ class AndroidQueueStatusService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(QUEUE_SERVICE_TAG, "Queue foreground service timed out startId=$startId type=$fgsType; stopping")
+        AndroidQueueStatusNotifier.serviceStartRequested = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

@@ -4490,34 +4490,39 @@ class NativeStreamClient(
             finish(false)
             return
         }
-        PixelCopy.request(surface, bitmap, { copyResult ->
-            if (copyResult != PixelCopy.SUCCESS) {
-                bitmap.recycle()
-                finish(false)
-                return@request
-            }
-            // 1.0.123: PNG compression + SAF write belong on IO, not on the
-            // MAX_PRIORITY input-sender thread (a screenshot froze all game input
-            // for the duration of the encode).
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                var fileUri: android.net.Uri? = null
-                val saved = try {
-                    fileUri = RecordingDestination.createFile(appContext, folderUri, fileName, "image/png")
-                    appContext.contentResolver.openOutputStream(fileUri)?.use { out ->
-                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            throw java.io.IOException("PNG compression failed")
-                        }
-                    } ?: throw java.io.IOException("SAF did not return an output stream")
-                    true
-                } catch (_: Exception) {
-                    fileUri?.let { runCatching { appContext.contentResolver.delete(it, null, null) } }
-                    false
-                } finally {
+        try {
+            PixelCopy.request(surface, bitmap, { copyResult ->
+                if (copyResult != PixelCopy.SUCCESS) {
                     bitmap.recycle()
+                    finish(false)
+                    return@request
                 }
-                finish(saved)
-            }
-        }, mainHandler)
+                // 1.0.123: PNG compression + SAF write belong on IO, not on the
+                // MAX_PRIORITY input-sender thread (a screenshot froze all game input
+                // for the duration of the encode).
+                recordingFinalizeScope.launch {
+                    var fileUri: android.net.Uri? = null
+                    val saved = try {
+                        fileUri = RecordingDestination.createFile(appContext, folderUri, fileName, "image/png")
+                        appContext.contentResolver.openOutputStream(fileUri)?.use { out ->
+                            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                throw java.io.IOException("PNG compression failed")
+                            }
+                        } ?: throw java.io.IOException("SAF did not return an output stream")
+                        true
+                    } catch (_: Exception) {
+                        fileUri?.let { runCatching { appContext.contentResolver.delete(it, null, null) } }
+                        false
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    finish(saved)
+                }
+            }, mainHandler)
+        } catch (_: IllegalArgumentException) {
+            bitmap.recycle()
+            finish(false)
+        }
     }
 
     /**
@@ -4549,14 +4554,19 @@ class NativeStreamClient(
             finish(null)
             return
         }
-        PixelCopy.request(surface, bitmap, { copyResult ->
-            if (copyResult != PixelCopy.SUCCESS) {
-                bitmap.recycle()
-                finish(null)
-                return@request
-            }
-            finish(bitmap)
-        }, mainHandler)
+        try {
+            PixelCopy.request(surface, bitmap, { copyResult ->
+                if (copyResult != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    finish(null)
+                    return@request
+                }
+                finish(bitmap)
+            }, mainHandler)
+        } catch (_: IllegalArgumentException) {
+            bitmap.recycle()
+            finish(null)
+        }
     }
 
     @Synchronized

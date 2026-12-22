@@ -38,7 +38,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -199,7 +205,15 @@ internal fun AndroidUpdatePanel(state: OpenNowUiState, viewModel: OpenNowViewMod
             UpdateVersionSummary(update)
             if (update.status == AndroidUpdateStatus.Downloading) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    val percent = update.progress?.percent
+                    if (percent != null) {
+                        LinearProgressIndicator(
+                            progress = { (percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
                     update.progress?.let { progress ->
                         Text(
                             formatAndroidUpdateProgress(progress),
@@ -1386,6 +1400,13 @@ private fun CodecCapabilityRow(capability: CodecCapability) {
 private fun yesNo(value: Boolean): String =
     if (value) stringResource(R.string.codec_yes) else stringResource(R.string.codec_no)
 
+@Composable
+internal fun StreamStatsStyle.localizedLabel(): String =
+    when (this) {
+        StreamStatsStyle.Compact -> stringResource(R.string.settings_stats_style_single)
+        StreamStatsStyle.Detailed -> stringResource(R.string.settings_stats_style_multi)
+    }
+
 internal val StreamStatsStyle.label: String
     get() = when (this) {
         StreamStatsStyle.Compact -> "Single line"
@@ -1396,6 +1417,14 @@ internal fun StreamStatsStyle.next(): StreamStatsStyle =
     when (this) {
         StreamStatsStyle.Compact -> StreamStatsStyle.Detailed
         StreamStatsStyle.Detailed -> StreamStatsStyle.Compact
+    }
+
+@Composable
+internal fun StreamStatsPosition.localizedLabel(): String =
+    when (this) {
+        StreamStatsPosition.Left -> stringResource(R.string.settings_stats_position_left)
+        StreamStatsPosition.Center -> stringResource(R.string.settings_stats_position_center)
+        StreamStatsPosition.Right -> stringResource(R.string.settings_stats_position_right)
     }
 
 internal val StreamStatsPosition.label: String
@@ -1537,22 +1566,28 @@ private fun openExternalUrlOrCopy(
 internal fun DebugLogsPanel(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var pendingLogText by remember { mutableStateOf("") }
+    var pendingLogText by rememberSaveable { mutableStateOf("") }
     val couldNotSaveLogs = stringResource(R.string.logs_save_failed)
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { output ->
-                output.write(pendingLogText.toByteArray(Charsets.UTF_8))
-            } ?: error("Could not open log file")
-        }.onSuccess {
-            saved = true
-            saveError = null
-        }.onFailure { error ->
-            saveError = error.message ?: couldNotSaveLogs
+        val textToWrite = pendingLogText
+        scope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(textToWrite.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not open log file")
+                }
+            }.onSuccess {
+                saved = true
+                saveError = null
+            }.onFailure { error ->
+                saveError = error.message ?: couldNotSaveLogs
+            }
         }
     }
     Text(

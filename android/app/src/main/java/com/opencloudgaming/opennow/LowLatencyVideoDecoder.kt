@@ -579,6 +579,8 @@ internal class FallbackVideoDecoder(
         if (status == VideoCodecStatus.OK) {
             active = fallback
             usingFallback = true
+        } else {
+            runCatching { fallback.release() }
         }
         return status
     }

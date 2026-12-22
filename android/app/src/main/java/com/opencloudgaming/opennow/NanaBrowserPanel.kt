@@ -9,6 +9,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -104,11 +106,14 @@ fun NanaBrowserPanel(
         val panelHeight: Dp
         when (sizeIndex) {
             0 -> { panelWidth = 300.dp; panelHeight = 420.dp }
-            2 -> { panelWidth = maxWidth - 32.dp; panelHeight = maxHeight - 120.dp }
+            2 -> {
+                panelWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp)
+                panelHeight = (maxHeight - 120.dp).coerceAtLeast(0.dp)
+            }
             else -> { panelWidth = 360.dp; panelHeight = 520.dp }
         }
-        val panelWidthPx = with(density) { panelWidth.toPx() }.coerceAtMost(maxWidthPx)
-        val panelHeightPx = with(density) { panelHeight.toPx() }.coerceAtMost(maxHeightPx)
+        val panelWidthPx = with(density) { panelWidth.toPx() }.coerceIn(0f, maxWidthPx.coerceAtLeast(0f))
+        val panelHeightPx = with(density) { panelHeight.toPx() }.coerceIn(0f, maxHeightPx.coerceAtLeast(0f))
 
         // 1.0.74: rememberSaveable preserves the user-dragged coordinates across
         // recompositions and Activity pause/restart (minimize to PiP/home).
@@ -146,6 +151,15 @@ fun NanaBrowserPanel(
         var canGoBack by remember { mutableStateOf(false) }
         var canGoForward by remember { mutableStateOf(false) }
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+        BackHandler(enabled = true) {
+            val wv = webViewRef
+            if (wv != null && wv.canGoBack()) {
+                wv.goBack()
+            } else {
+                onClose()
+            }
+        }
 
         // Pause the page while minimized so it doesn't burn CPU; resume on expand.
         DisposableEffect(minimized) {
@@ -297,7 +311,7 @@ fun NanaBrowserPanel(
                             onValueChange = { addressText = it },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 // 1.0.35: track focus so onPageStarted doesn't
                                 // clobber user input.
                                 .onFocusChanged { isAddressEditing = it.isFocused },

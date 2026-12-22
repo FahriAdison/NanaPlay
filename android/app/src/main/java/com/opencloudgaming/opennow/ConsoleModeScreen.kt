@@ -195,8 +195,26 @@ internal fun ConsoleModeScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
+    val gameHubPlayFocusRequester = remember { FocusRequester() }
+    val controlCenterFocusRequester = remember { FocusRequester() }
     LaunchedEffect(searchQuery) {
         if (searchQuery.isBlank()) runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(showGameHub) {
+        if (showGameHub) {
+            delay(60)
+            runCatching { gameHubPlayFocusRequester.requestFocus() }
+        } else {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+    LaunchedEffect(showControlCenter) {
+        if (showControlCenter) {
+            delay(60)
+            runCatching { controlCenterFocusRequester.requestFocus() }
+        } else {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     // Search is a mode triggered from the nav rail/bar; the field filters the same
@@ -241,37 +259,41 @@ internal fun ConsoleModeScreen(
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || games.isEmpty()) return@onPreviewKeyEvent false
-                // F-08: only intercept carousel keys when no overlay/search is open;
-                // otherwise let the event fall through to the search field or overlay.
+                // Only intercept carousel keys when no overlay/search is open so D-pad and
+                // gamepad can navigate freely inside Game Hub, Control Center, and Search.
                 val carouselActive = !showGameHub && !showControlCenter && !showSearch
+                if (!carouselActive) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft, Key.DirectionUp -> {
-                        if (showGameHub) {
-                            showGameHub = false
-                        } else if (!showControlCenter && !showSearch) {
+                    Key.DirectionLeft -> {
+                        if (selectedIndex > 0) {
                             selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
+                            true
+                        } else {
+                            false
                         }
-                        // F-08: don't consume D-Pad when search is open (text cursor needs it).
-                        !showSearch
                     }
                     Key.DirectionRight -> {
-                        // 1.0.50: don't change selection while overlays are open
-                        if (carouselActive) {
+                        if (selectedIndex < games.size - 1) {
                             selectedIndex = (selectedIndex + 1).coerceAtMost(games.size - 1)
+                            true
+                        } else {
+                            false
                         }
-                        !showSearch
+                    }
+                    Key.DirectionUp -> {
+                        // Let Up move focus to the header, ribbon tabs, genre chips, and favorite button.
+                        false
                     }
                     Key.DirectionDown -> {
-                        // PS5-style: Down opens Game Hub
-                        if (carouselActive && selectedGame != null) {
+                        // PS5-style: Down opens Game Hub when a game is selected.
+                        if (selectedGame != null) {
                             showGameHub = true
-                        } else if (carouselActive) {
-                            selectedIndex = (selectedIndex + 1).coerceAtMost(games.size - 1)
+                            true
+                        } else {
+                            false
                         }
-                        !showSearch
                     }
                     Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
-                        if (!carouselActive) return@onPreviewKeyEvent false
                         games.getOrNull(selectedIndex)?.let { viewModel.play(it) }
                         true
                     }
@@ -605,6 +627,7 @@ internal fun ConsoleModeScreen(
                                 showGameHub = false
                                 viewModel.play(hubGame)
                             },
+                            modifier = Modifier.focusRequester(gameHubPlayFocusRequester),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = OpenNowPalette.AccentDefault,
                                 contentColor = OpenNowPalette.OnAccent,
@@ -687,7 +710,10 @@ internal fun ConsoleModeScreen(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
-                        TextButton(onClick = { editMode = !editMode }) {
+                        TextButton(
+                            onClick = { editMode = !editMode },
+                            modifier = Modifier.focusRequester(controlCenterFocusRequester),
+                        ) {
                             Text(
                                 if (editMode) stringResource(R.string.console_done) else stringResource(R.string.console_edit),
                                 color = OpenNowPalette.AccentDefault,

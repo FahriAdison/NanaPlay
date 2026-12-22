@@ -16,6 +16,7 @@ import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.install.model.UpdateAvailability
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -332,10 +333,21 @@ class AndroidAppUpdater(
         withContext(Dispatchers.IO) {
             val candidate = latestCandidate
                 ?.takeIf { it.sourceUrl == normalizedSourceUrl }
-                ?: runCatching { fetchCandidate(normalizedSourceUrl) }.getOrElse { error ->
+                ?: runCatchingCancellable { fetchCandidate(normalizedSourceUrl) }.getOrElse { error ->
                     publishError(normalizedSourceUrl, error.message ?: "Update check failed.")
                     return@withContext
                 }
+            if (candidate.versionCode != null && candidate.versionCode <= BuildConfig.VERSION_CODE.toLong()) {
+                publish(
+                    status = AndroidUpdateStatus.NotAvailable,
+                    sourceUrl = normalizedSourceUrl,
+                    message = "NanaPlay Android is up to date.",
+                    availableVersionName = candidate.versionName,
+                    availableVersionCode = candidate.versionCode,
+                    releaseNotes = candidate.releaseNotes,
+                )
+                return@withContext
+            }
             latestCandidate = candidate
             publish(
                 status = AndroidUpdateStatus.Downloading,
@@ -347,7 +359,7 @@ class AndroidAppUpdater(
                 progress = AndroidUpdateProgress(percent = 0, transferredBytes = 0, totalBytes = null),
             )
 
-            runCatching {
+            runCatchingCancellable {
                 downloadCandidate(candidate)
             }.onSuccess { apk ->
                 downloadedApk = apk
@@ -506,25 +518,31 @@ class AndroidAppUpdater(
             var transferred = 0L
             var lastPercent: Int? = null
             var lastProgressAt = 0L
-            body.byteStream().use { input ->
-                tmp.outputStream().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        transferred += read
-                        val percent = totalBytes?.let { ((transferred * 100) / it).toInt().coerceIn(0, 100) }
-                        val now = System.currentTimeMillis()
-                        if (percent != lastPercent || now - lastProgressAt > 300L) {
-                            lastPercent = percent
-                            lastProgressAt = now
-                            _state.value = _state.value.copy(
-                                progress = AndroidUpdateProgress(percent = percent, transferredBytes = transferred, totalBytes = totalBytes),
-                            )
+            try {
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            transferred += read
+                            val percent = totalBytes?.let { ((transferred * 100) / it).toInt().coerceIn(0, 100) }
+                            val now = System.currentTimeMillis()
+                            if (percent != lastPercent || now - lastProgressAt > 300L) {
+                                lastPercent = percent
+                                lastProgressAt = now
+                                _state.value = _state.value.copy(
+                                    progress = AndroidUpdateProgress(percent = percent, transferredBytes = transferred, totalBytes = totalBytes),
+                                )
+                            }
                         }
                     }
                 }
+            } catch (error: Throwable) {
+                tmp.delete()
+                throw error
             }
             // S-04 fix: a missing/blank SHA-256 is now a hard error, not a silent skip.
             val expectedHash = candidate.sha256?.takeIf { it.isNotBlank() }

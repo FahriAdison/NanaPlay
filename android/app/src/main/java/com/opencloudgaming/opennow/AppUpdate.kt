@@ -497,7 +497,7 @@ class AndroidAppUpdater(
         }
     }
 
-    private fun downloadCandidate(candidate: AndroidUpdateCandidate): File {
+    private suspend fun downloadCandidate(candidate: AndroidUpdateCandidate): File {
         val request = Request.Builder()
             .url(candidate.apkUrl)
             .header("User-Agent", UPDATE_USER_AGENT)

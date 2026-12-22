@@ -4026,8 +4026,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         subscriptionJob.join()
-        accountConnectorsJob.join()
-        regionsJob.join()
+        accountConnectorsJob?.join()
+        regionsJob?.join()
     }
 
     private fun refreshCatalogDebounced() {

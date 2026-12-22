@@ -907,11 +907,9 @@
     <string name="settings_low_power_title">Perangkat ini mungkin kesulitan dengan setelan ini</string>
     <string name="settings_low_power_body">NanaPlay tidak akan menurunkan setelan ini hanya karena spesifikasi perangkat rendah. Preset Direkomendasikan lebih aman.</string>
     <string name="action_got_it">Mengerti</string>
-    <string name="action_back">Kembali</string>
     <string name="settings_persistent_reconnect">Sambung ulang terus-menerus</string>
     <string name="settings_persistent_reconnect_desc">Terus mencoba melanjutkan stream di jaringan buruk alih-alih menyerah</string>
     <string name="settings_mouse_mode_desc">Aktifkan di Kontrol Stream per sesi. Stik kiri menggerakkan kursor, stik kanan menggulir, tombol A klik kiri, tombol B klik kanan.</string>
-    <string name="settings_mouse_sensitivity">Sensitivitas mouse</string>
     <string name="settings_mouse_scroll_sensitivity">Sensitivitas gulir mouse</string>
     <string name="settings_scroll_very_fast">Sangat cepat</string>
     <string name="settings_scroll_fast">Cepat</string>

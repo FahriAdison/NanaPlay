@@ -908,11 +908,9 @@
     <string name="settings_low_power_title">This device may struggle with these settings</string>
     <string name="settings_low_power_body">NanaPlay won\'t lower these settings just because this device is low-powered. The Recommended preset is the safer option.</string>
     <string name="action_got_it">Got it</string>
-    <string name="action_back">Back</string>
     <string name="settings_persistent_reconnect">Persistent reconnect</string>
     <string name="settings_persistent_reconnect_desc">Keep retrying to resume the stream on poor networks instead of giving up</string>
     <string name="settings_mouse_mode_desc">Toggle in Stream Controls per session. Left stick moves the cursor, right stick scrolls, A button clicks, B button right-clicks.</string>
-    <string name="settings_mouse_sensitivity">Mouse sensitivity</string>
     <string name="settings_mouse_scroll_sensitivity">Mouse scroll sensitivity</string>
     <string name="settings_scroll_very_fast">Very fast</string>
     <string name="settings_scroll_fast">Fast</string>

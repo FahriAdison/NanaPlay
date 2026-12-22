@@ -62,7 +62,7 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
     private var activeShutdownRequestJson: String? = null
     private var cancellationApplied = false
 
-    fun update(state: OpenNowUiState) {
+    fun update(state: OpenNowUiState, allowForegroundServiceStart: Boolean = true) {
         if (!shouldKeepAndroidStreamAlive(state)) {
             cancel()
             return
@@ -78,6 +78,7 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
             activeTitle == title &&
             activeShutdownRequestJson == shutdownRequestJson
         ) return
+        if (!serviceStartRequested && !allowForegroundServiceStart) return
         val intent = Intent(appContext, AndroidStreamKeepAliveService::class.java).apply {
             action = STREAM_SERVICE_ACTION_START
             putExtra(STREAM_SERVICE_EXTRA_TITLE, title)
@@ -121,10 +122,23 @@ class AndroidStreamKeepAliveService : Service() {
     private var activeShutdownRequest: ActiveStreamShutdownRequest? = null
     private var taskRemovalCleanupJob: Job? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // Satisfy Android 12+ startForegroundService() contract unconditionally even if
+        // stopService() races ahead of onStartCommand() or an unexpected action arrives.
+        runCatching {
+            startStreamForeground("NanaPlay", acquireWakeLock = false)
+        }.onFailure { error ->
+            Log.w(STREAM_SERVICE_TAG, "Unable to promote stream service in onCreate", error)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         runCatching {
+            val title = intent?.getStringExtra(STREAM_SERVICE_EXTRA_TITLE) ?: "NanaPlay"
             when (intent?.action) {
                 STREAM_SERVICE_ACTION_STOP -> {
+                    startStreamForeground(title, acquireWakeLock = false)
                     releaseStreamWakeLock()
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf(startId)
@@ -138,9 +152,10 @@ class AndroidStreamKeepAliveService : Service() {
                                     Log.w(STREAM_SERVICE_TAG, "Unable to read active stream shutdown request", error)
                                 }
                         }
-                    startStreamForeground(intent?.getStringExtra(STREAM_SERVICE_EXTRA_TITLE) ?: "NanaPlay")
+                    startStreamForeground(title, acquireWakeLock = true)
                 }
                 else -> {
+                    startStreamForeground(title, acquireWakeLock = false)
                     releaseStreamWakeLock()
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf(startId)
@@ -148,6 +163,7 @@ class AndroidStreamKeepAliveService : Service() {
             }
         }.onFailure { error ->
             Log.e(STREAM_SERVICE_TAG, "Stream foreground service failed", error)
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             stopSelf(startId)
         }
         return START_NOT_STICKY
@@ -206,9 +222,11 @@ class AndroidStreamKeepAliveService : Service() {
         }
     }
 
-    private fun startStreamForeground(title: String) {
+    private fun startStreamForeground(title: String, acquireWakeLock: Boolean = true) {
         ensureStreamNotificationChannel(this)
-        acquireStreamWakeLock()
+        if (acquireWakeLock) {
+            acquireStreamWakeLock()
+        }
         val notification = buildStreamNotification(this, title)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(STREAM_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)

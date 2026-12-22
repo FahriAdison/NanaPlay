@@ -20,6 +20,21 @@ private const val AUTH_REFRESH_FLEX_MINUTES = 5L
 private const val AUTH_REFRESH_BACKOFF_MINUTES = 5L
 private const val AUTH_REFRESH_NEEDS_RELOGIN_KEY = "auth_refresh_needs_relogin"
 
+private val AUTH_REFRESH_HTTP_CODE_REGEX = Regex("""failed \((\d{3})\)""", RegexOption.IGNORE_CASE)
+
+internal fun isPermanentAuthRefreshFailure(error: Throwable?): Boolean {
+    if (error == null || error is TransientAuthRefreshException) return false
+    if (error is AuthRefreshHttpException) return error.isPermanentCredentialRejection
+    val message = error.message.orEmpty()
+    if (message.contains("invalid_grant", ignoreCase = true) ||
+        message.contains("log in again", ignoreCase = true)
+    ) {
+        return true
+    }
+    val statusCode = AUTH_REFRESH_HTTP_CODE_REGEX.find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    return statusCode != null && statusCode in setOf(400, 401, 403)
+}
+
 internal fun AuthTokens.needsBackgroundRefresh(nowMs: Long = System.currentTimeMillis()): Boolean =
     expiresAt - nowMs < TOKEN_REFRESH_WINDOW_MS ||
         clientToken.isNullOrBlank() ||
@@ -160,15 +175,11 @@ internal class AndroidAuthRefreshWorker(
 
     /**
      * A refresh failure is permanent when the server rejected the credentials themselves
-     * (HTTP 4xx / invalid_grant / "log in again") rather than a transient network/server
-     * problem. Permanent failures must NOT be retried.
+     * (HTTP 400/401/403 / invalid_grant / "log in again") rather than a transient network,
+     * timeout (408), rate-limit (429), or 5xx problem. Permanent failures must NOT be retried.
      */
-    private fun isPermanentRefreshFailure(error: Throwable?): Boolean {
-        val message = error?.message.orEmpty()
-        return message.contains("invalid_grant", ignoreCase = true) ||
-            message.contains("log in again", ignoreCase = true) ||
-            message.contains("failed (4", ignoreCase = true)
-    }
+    internal fun isPermanentRefreshFailure(error: Throwable?): Boolean =
+        isPermanentAuthRefreshFailure(error)
 
     /** Records that the stored credentials are dead and the user must log in again. */
     private fun markNeedsRelogin() {

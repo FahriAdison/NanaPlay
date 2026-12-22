@@ -47,7 +47,7 @@ class AndroidQueueStatusNotifier(private val context: Context) {
     private var lastTitle: String? = null
     private var lastText: String? = null
 
-    fun update(state: OpenNowUiState) {
+    fun update(state: OpenNowUiState, allowForegroundServiceStart: Boolean = true) {
         if (!shouldShowQueueLaunchStatus(state)) {
             cancel()
             return
@@ -88,6 +88,19 @@ class AndroidQueueStatusNotifier(private val context: Context) {
             action = QUEUE_SERVICE_ACTION_UPDATE
             putExtra(QUEUE_SERVICE_EXTRA_TITLE, title)
             putExtra(QUEUE_SERVICE_EXTRA_TEXT, text)
+        }
+        if (!allowForegroundServiceStart) {
+            if (canPostNotifications()) {
+                runCatching {
+                    notificationManager.notify(
+                        QUEUE_NOTIFICATION_ID,
+                        buildQueueNotification(appContext, title, text),
+                    )
+                }.onFailure { notifyError ->
+                    Log.w(QUEUE_SERVICE_TAG, "Unable to post background queue notification", notifyError)
+                }
+            }
+            return
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -144,6 +157,16 @@ class AndroidQueueStatusNotifier(private val context: Context) {
 }
 
 class AndroidQueueStatusService : Service() {
+    override fun onCreate() {
+        super.onCreate()
+        // Satisfy Android 12+ startForegroundService() contract unconditionally.
+        runCatching {
+            startQueueForeground("NanaPlay", getString(R.string.notif_queue_channel_name))
+        }.onFailure { error ->
+            Log.w(QUEUE_SERVICE_TAG, "Unable to promote queue service in onCreate", error)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         runCatching {
             when (intent?.action) {
@@ -161,6 +184,10 @@ class AndroidQueueStatusService : Service() {
             }
         }.onFailure { error ->
             Log.e(QUEUE_SERVICE_TAG, "Queue foreground service failed to start", error)
+            runCatching {
+                startQueueForeground("NanaPlay", getString(R.string.notif_queue_channel_name))
+            }
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             stopSelf(startId)
         }
         return START_NOT_STICKY

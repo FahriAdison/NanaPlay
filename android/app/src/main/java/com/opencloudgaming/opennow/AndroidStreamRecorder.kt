@@ -382,6 +382,12 @@ internal class AndroidStreamRecorder(
 
     private fun runWorker() {
         try {
+            if (stopRequested.get()) {
+                deleteTemporaryOutput()
+                if (!outputSaved) deleteOutputUri()
+                report(StreamRecorderPhase.Failed, "Recording stopped before encoder initialized")
+                return
+            }
             createVideoEncoder()
             createAudioEncoder()
             report(StreamRecorderPhase.Recording, null)

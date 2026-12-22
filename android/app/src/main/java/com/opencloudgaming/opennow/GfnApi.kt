@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import androidx.browser.customtabs.CustomTabsIntent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -233,6 +234,27 @@ internal fun checkActiveSessionsResponse(httpStatus: Int, payload: JsonObject?) 
     }
     check(statusCode == 1) { "Active session lookup returned an invalid response." }
 }
+
+internal inline fun <R> runCatchingCancellable(block: () -> R): Result<R> =
+    try {
+        Result.success(block())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }
+
+internal class AuthRefreshHttpException(
+    val statusCode: Int,
+    val errorBody: String,
+    message: String,
+) : IllegalStateException(message) {
+    val isPermanentCredentialRejection: Boolean
+        get() = errorBody.contains("invalid_grant", ignoreCase = true) ||
+            statusCode in setOf(400, 401, 403)
+}
+
+internal class TransientAuthRefreshException(message: String) : IllegalStateException(message)
 
 val OpenNowJson: Json = Json {
     ignoreUnknownKeys = true
@@ -1120,9 +1142,10 @@ class GfnAuthRepository(
             deviceClientId = DEVICE_CODE_CLIENT_ID,
         )
 
+        var sawPermanentCredentialRejection = false
         if (!tokens.clientToken.isNullOrBlank()) {
             for (clientId in refreshClientIds) {
-                runCatching {
+                runCatchingCancellable {
                     val refreshed = mergeTokenSnapshot(
                         base = tokens,
                         root = refreshWithClientToken(tokens.clientToken, session.user.userId, clientId),
@@ -1130,6 +1153,9 @@ class GfnAuthRepository(
                     )
                     return buildRefreshedSession(session, ensureClientTokenBestEffort(refreshed), source = "client token")
                 }.onFailure { error ->
+                    if (error is AuthRefreshHttpException && error.isPermanentCredentialRejection) {
+                        sawPermanentCredentialRejection = true
+                    }
                     refreshErrors += "client_token(${authClientLabel(clientId)}): ${error.message ?: "Unknown refresh error"}"
                 }
             }
@@ -1138,10 +1164,13 @@ class GfnAuthRepository(
         val refresh = tokens.refreshToken
         if (!refresh.isNullOrBlank()) {
             for (clientId in refreshClientIds) {
-                runCatching {
+                runCatchingCancellable {
                     val refreshed = refreshAuthTokens(refresh, tokens, clientId)
                     return buildRefreshedSession(session, ensureClientTokenBestEffort(refreshed), source = "refresh token")
                 }.onFailure { error ->
+                    if (error is AuthRefreshHttpException && error.isPermanentCredentialRejection) {
+                        sawPermanentCredentialRejection = true
+                    }
                     refreshErrors += "refresh_token(${authClientLabel(clientId)}): ${error.message ?: "Unknown refresh error"}"
                 }
             }
@@ -1159,15 +1188,22 @@ class GfnAuthRepository(
         }
 
         if (isExpired(tokens.expiresAt)) {
-            if (removeExpiredSessionOnFailure) {
-                authStore.removeSession(session.user.userId)
-            }
             val detail = refreshErrors.takeIf { it.isNotEmpty() }?.joinToString(" | ")
-            error("Token refresh failed and the saved session expired. Please log in again.${detail?.let { " $it" }.orEmpty()}")
+            if (sawPermanentCredentialRejection) {
+                if (removeExpiredSessionOnFailure) {
+                    authStore.removeSession(session.user.userId)
+                }
+                error("Token refresh failed and the saved session expired. Please log in again.${detail?.let { " $it" }.orEmpty()}")
+            }
+            throw TransientAuthRefreshException(
+                "Token refresh failed temporarily while session expired.${detail?.let { " $it" }.orEmpty()}",
+            )
         }
 
         if (forceRefresh && refreshErrors.isNotEmpty()) {
-            error("Token refresh failed. Using saved session token. ${refreshErrors.joinToString(" | ")}")
+            throw TransientAuthRefreshException(
+                "Token refresh failed. Using saved session token. ${refreshErrors.joinToString(" | ")}",
+            )
         }
         return session
     }
@@ -1185,7 +1221,13 @@ class GfnAuthRepository(
             .post(body)
             .build()
         val (code, text) = http.awaitText(request)
-        check(code in 200..299) { "Client-token refresh failed ($code): ${text.take(400)}" }
+        if (code !in 200..299) {
+            throw AuthRefreshHttpException(
+                statusCode = code,
+                errorBody = text.take(400),
+                message = "Client-token refresh failed ($code): ${text.take(400)}",
+            )
+        }
         return OpenNowJson.parseToJsonElement(text).jsonObject
     }
 
@@ -1201,7 +1243,13 @@ class GfnAuthRepository(
             .post(body)
             .build()
         val (code, text) = http.awaitText(request)
-        check(code in 200..299) { "Token refresh failed ($code): ${text.take(400)}" }
+        if (code !in 200..299) {
+            throw AuthRefreshHttpException(
+                statusCode = code,
+                errorBody = text.take(400),
+                message = "Token refresh failed ($code): ${text.take(400)}",
+            )
+        }
         val root = OpenNowJson.parseToJsonElement(text).jsonObject
         return AuthTokens(
             accessToken = requireNotNull(root.string("access_token")) { "Missing access token" },

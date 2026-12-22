@@ -28,7 +28,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -74,11 +76,21 @@ class MainActivity : ComponentActivity() {
             OpenNowApp(viewModel)
         }
         lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.state.collect { state ->
+                    queueStatusNotifier.update(state, allowForegroundServiceStart = true)
+                    streamKeepAliveNotifier.update(state, allowForegroundServiceStart = true)
+                }
+            }
+        }
+        lifecycleScope.launch {
             viewModel.state.collect { state ->
                 latestUiState = state
                 requestQueueNotificationPermissionIfNeeded(state)
-                queueStatusNotifier.update(state)
-                streamKeepAliveNotifier.update(state)
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    queueStatusNotifier.update(state, allowForegroundServiceStart = false)
+                    streamKeepAliveNotifier.update(state, allowForegroundServiceStart = false)
+                }
                 val streamActive = state.page == AppPage.Stream && state.streamStatus != "idle"
                 applyPhoneStreamOrientationLock(
                     shouldLockPhoneStreamLandscape(state, resources.configuration.smallestScreenWidthDp),

@@ -3907,7 +3907,8 @@ class NativeStreamClient(
             )
             .createAudioDeviceModule()
     private var factory: PeerConnectionFactory? = null
-    private var peerConnection: PeerConnection? = null
+    private val dataChannelLock = Any()
+    @Volatile private var peerConnection: PeerConnection? = null
     private var signaling: GfnSignalingClient? = null
     @Volatile private var reliableInput: DataChannel? = null
     @Volatile private var partiallyReliableInput: DataChannel? = null
@@ -3923,8 +3924,9 @@ class NativeStreamClient(
     private var lastParsedGameFps: Int? = null
     private var partiallyReliableGamepadMask = 0
     private var hapticsAdvertised: Boolean? = null
-    private var videoTrack: VideoTrack? = null
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var videoTrack: VideoTrack? = null
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var recordingVideoTrack: VideoTrack? = null
     @Volatile private var recordingAudioTrack: AudioTrack? = null
     @Volatile private var streamRecorder: AndroidStreamRecorder? = null
     @Volatile private var lastDecodedVideoSize: Pair<Int, Int>? = null
@@ -3954,7 +3956,7 @@ class NativeStreamClient(
     private var renderer: SurfaceViewRenderer? = null
     private var rendererSharpnessDrawer: StreamSharpnessGlDrawer? = null
     private var rendererSurfaceCallback: SurfaceHolder.Callback? = null
-    private var rendererSinkAttached = false
+    @Volatile private var rendererSinkAttached = false
     private var heartbeatJob: Job? = null
     private var gamepadKeepaliveJob: Job? = null
     private var statsJob: Job? = null
@@ -3977,7 +3979,7 @@ class NativeStreamClient(
     private var lastIceState: PeerConnection.IceConnectionState? = null
     private var remoteMLineCount: Int = 0
     private var remoteMids: List<String> = emptyList()
-    private var remoteDescriptionReady = false
+    @Volatile private var remoteDescriptionReady = false
     private val pendingRemoteIceCandidates = kotlin.collections.ArrayDeque<IceCandidate>(MAX_PENDING_REMOTE_ICE_CANDIDATES)
     private var iceConnectedAtMs: Long? = null
     private var audioMuted = false
@@ -4377,6 +4379,7 @@ class NativeStreamClient(
         val (width, height) = lastDecodedVideoSize ?: return false
         recordingError.value = null
         val recordingFps = settings.fps.coerceIn(1, 60)
+        var createdRecorder: AndroidStreamRecorder? = null
         val recorder = try {
             AndroidStreamRecorder(
                 context = appContext,
@@ -4392,9 +4395,20 @@ class NativeStreamClient(
                     recordingPhase.value = phase
                     recordingError.value = error.takeIf { phase == StreamRecorderPhase.Failed }
                     if (phase == StreamRecorderPhase.Finished || phase == StreamRecorderPhase.Failed) {
-                        streamRecorder?.let { finished -> track.removeSink(finished) }
-                        streamRecorder = null
-                        detachRecordingAudioSink()
+                        val expected = createdRecorder
+                        val finished = streamRecorder
+                        if (expected == null || finished === expected) {
+                            try {
+                                val targetTrack = recordingVideoTrack ?: track
+                                if (finished != null) {
+                                    runCatching { targetTrack.removeSink(finished) }
+                                }
+                            } finally {
+                                recordingVideoTrack = null
+                                streamRecorder = null
+                                detachRecordingAudioSink()
+                            }
+                        }
                     }
                 }
             }
@@ -4403,13 +4417,15 @@ class NativeStreamClient(
             recordingError.value = error.message ?: error.javaClass.simpleName
             return false
         }
+        createdRecorder = recorder
         streamRecorder = recorder
         if (!recorder.start()) {
             if (streamRecorder === recorder) streamRecorder = null
             return false
         }
         if (recordingPhase.value == StreamRecorderPhase.Failed) return false
-        track.addSink(recorder)
+        recordingVideoTrack = track
+        runCatching { track.addSink(recorder) }
         attachRecordingAudioSink()
         return true
     }
@@ -4418,7 +4434,9 @@ class NativeStreamClient(
     internal fun stopStreamRecording() {
         val recorder = streamRecorder ?: return
         streamRecorder = null
-        videoTrack?.removeSink(recorder)
+        val targetTrack = recordingVideoTrack ?: videoTrack
+        recordingVideoTrack = null
+        runCatching { targetTrack?.removeSink(recorder) }
         detachRecordingAudioSink()
         recordingPhase.value = StreamRecorderPhase.Finalizing
         // Await finalization on a background thread (never main): stopAndAwaitFinished
@@ -4599,10 +4617,15 @@ class NativeStreamClient(
         val finalizeJob = recordingFinalizeJob
         if (finalizeJob == null || finalizeJob.isCompleted) {
             recordingFinalizeScope.cancel()
+            runCatching { eglBase.release() }
         } else {
-            finalizeJob.invokeOnCompletion { recordingFinalizeScope.cancel() }
+            // Defer parent eglBase.release() until recorder worker has finished both
+            // EglBase.create(sharedContext, ...) and MP4 finalization so EGL never races.
+            finalizeJob.invokeOnCompletion {
+                recordingFinalizeScope.cancel()
+                runCatching { eglBase.release() }
+            }
         }
-        eglBase.release()
         scope.cancel()
     }
 
@@ -5345,7 +5368,9 @@ class NativeStreamClient(
         remoteMLineCount = 0
         remoteMids = emptyList()
         remoteDescriptionReady = false
-        pendingRemoteIceCandidates.clear()
+        synchronized(pendingRemoteIceCandidates) {
+            pendingRemoteIceCandidates.clear()
+        }
         iceConnectedAtMs = null
         livenessWatchdog.reset()
         signaling?.disconnect()
@@ -5379,15 +5404,16 @@ class NativeStreamClient(
         mouseInputPrimer.reset()
         if (clearInputState) resetInputState()
         if (rendererSinkAttached) {
-            videoTrack?.removeSink(renderer)
+            runCatching { videoTrack?.removeSink(renderer) }
             rendererSinkAttached = false
         }
         // 1.0.123: detach the stream recorder + recording audio sink before the native
         // tracks die — reconnects during an active recording otherwise left the recorder
         // holding references to disposed native tracks (JNI failure on later callbacks).
         streamRecorder?.let { activeRecorder ->
-            runCatching { videoTrack?.removeSink(activeRecorder) }
+            runCatching { (recordingVideoTrack ?: videoTrack)?.removeSink(activeRecorder) }
         }
+        recordingVideoTrack = null
         detachRecordingAudioSink()
         releaseMicrophoneTrack()
         videoTrack = null
@@ -5497,7 +5523,9 @@ class NativeStreamClient(
                     val candidateValidation = evaluateRemoteIceCandidate(candidate, true, lastIceState)
                     val shouldBuffer = !canAddNow && candidateValidation.isValid
                     val buffered = if (shouldBuffer) {
-                        enqueuePendingIceCandidate(pendingRemoteIceCandidates, candidate)
+                        synchronized(pendingRemoteIceCandidates) {
+                            enqueuePendingIceCandidate(pendingRemoteIceCandidates, candidate)
+                        }
                     } else {
                         false
                     }
@@ -5582,80 +5610,95 @@ class NativeStreamClient(
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
-                    if (generation != transportGeneration || peerConnection !== pc) return
-                    remoteDescriptionReady = true
-                    recordStreamDiagnostic("remote description set")
-                    flushPendingRemoteIceCandidates(pc)
-                    // WebRTC disposes previously returned transceiver wrappers whenever
-                    // getTransceivers() refreshes its cache. Share one snapshot so the
-                    // microphone sender remains valid through transport teardown.
-                    val transceivers = pc.transceivers
-                    applyVideoCodecPreferences(transceivers)
-                    attachMicrophoneTrack(preferred, transceivers)
-                    pc.createAnswer(
-                        object : SimpleSdpObserver() {
-                            override fun onCreateSuccess(description: SessionDescription?) {
-                                if (generation != transportGeneration) return
-                                val rawDescription = description ?: run {
-                                    failStream("WebRTC returned an empty answer", generation)
-                                    return
-                                }
-                                val munged = SdpTools.mungeAnswerSdp(rawDescription.description, settings.maxBitrateMbps * 1000)
-                                recordStreamDiagnostic(sdpDiagnosticSummary("created answer", munged))
-                                if (settings.codec != VideoCodec.H264 && !SdpTools.negotiatesCodec(munged, settings.codec)) {
-                                    NativeInputDiagnostics.add("local answer did not negotiate requested codec=${settings.codec}; requesting safe fallback")
-                                    if (
-                                        requestSafeVideoFallback(
-                                            message = "${settings.codec} was requested but WebRTC did not negotiate it; restarting with safe H264 profile",
-                                            diagnosticReason = "codec negotiation",
+                    scope.launch {
+                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                        remoteDescriptionReady = true
+                        recordStreamDiagnostic("remote description set")
+                        flushPendingRemoteIceCandidates(pc)
+                        // WebRTC disposes previously returned transceiver wrappers whenever
+                        // getTransceivers() refreshes its cache. Share one snapshot so the
+                        // microphone sender remains valid through transport teardown.
+                        val transceivers = pc.transceivers
+                        applyVideoCodecPreferences(transceivers)
+                        attachMicrophoneTrack(preferred, transceivers)
+                        pc.createAnswer(
+                            object : SimpleSdpObserver() {
+                                override fun onCreateSuccess(description: SessionDescription?) {
+                                    scope.launch {
+                                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                                        val rawDescription = description ?: run {
+                                            failStream("WebRTC returned an empty answer", generation)
+                                            return@launch
+                                        }
+                                        val munged = SdpTools.mungeAnswerSdp(rawDescription.description, settings.maxBitrateMbps * 1000)
+                                        recordStreamDiagnostic(sdpDiagnosticSummary("created answer", munged))
+                                        if (settings.codec != VideoCodec.H264 && !SdpTools.negotiatesCodec(munged, settings.codec)) {
+                                            NativeInputDiagnostics.add("local answer did not negotiate requested codec=${settings.codec}; requesting safe fallback")
+                                            if (
+                                                requestSafeVideoFallback(
+                                                    message = "${settings.codec} was requested but WebRTC did not negotiate it; restarting with safe H264 profile",
+                                                    diagnosticReason = "codec negotiation",
+                                                )
+                                            ) {
+                                                return@launch
+                                            }
+                                            failStream("${settings.codec} requested but not negotiated in local SDP", generation)
+                                            return@launch
+                                        }
+                                        val answer = SessionDescription(SessionDescription.Type.ANSWER, munged)
+                                        pc.setLocalDescription(
+                                            object : SimpleSdpObserver() {
+                                                override fun onSetSuccess() {
+                                                    scope.launch {
+                                                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                                                        val nvst = SdpTools.buildNvstSdp(
+                                                            offerSdp = preferred,
+                                                            settings = settings,
+                                                            localAnswer = munged,
+                                                        )
+                                                        signaling?.sendAnswer(munged, nvst)
+                                                        recordStreamDiagnostic("local description set and answer sent")
+                                                        streamStreaming = true
+                                                        emitState("Streaming")
+                                                        tryPrimeMouseInput(reason = "stream_streaming")
+                                                        startHeartbeat()
+                                                        startGamepadKeepalive()
+                                                        startStatsPolling()
+                                                    }
+                                                }
+
+                                                override fun onSetFailure(error: String?) {
+                                                    scope.launch {
+                                                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                                                        recordStreamDiagnostic("local description failed error=${error.orEmpty()}")
+                                                        failStream(error ?: "Failed to set local description", generation)
+                                                    }
+                                                }
+                                            },
+                                            answer,
                                         )
-                                    ) {
-                                        return
                                     }
-                                    failStream("${settings.codec} requested but not negotiated in local SDP", generation)
-                                    return
                                 }
-                                val answer = SessionDescription(SessionDescription.Type.ANSWER, munged)
-                                pc.setLocalDescription(
-                                    object : SimpleSdpObserver() {
-                                        override fun onSetSuccess() {
-                                            if (generation != transportGeneration) return
-                                            val nvst = SdpTools.buildNvstSdp(
-                                                offerSdp = preferred,
-                                                settings = settings,
-                                                localAnswer = munged,
-                                            )
-                                            signaling?.sendAnswer(munged, nvst)
-                                            recordStreamDiagnostic("local description set and answer sent")
-                                            streamStreaming = true
-                                            emitState("Streaming")
-                                            tryPrimeMouseInput(reason = "stream_streaming")
-                                            startHeartbeat()
-                                            startGamepadKeepalive()
-                                            startStatsPolling()
-                                        }
 
-                                        override fun onSetFailure(error: String?) {
-                                            recordStreamDiagnostic("local description failed error=${error.orEmpty()}")
-                                            failStream(error ?: "Failed to set local description", generation)
-                                        }
-                                    },
-                                    answer,
-                                )
-                            }
-
-                            override fun onCreateFailure(error: String?) {
-                                recordStreamDiagnostic("answer create failed error=${error.orEmpty()}")
-                                failStream(error ?: "Failed to create WebRTC answer", generation)
-                            }
-                        },
-                        MediaConstraints(),
-                    )
+                                override fun onCreateFailure(error: String?) {
+                                    scope.launch {
+                                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                                        recordStreamDiagnostic("answer create failed error=${error.orEmpty()}")
+                                        failStream(error ?: "Failed to create WebRTC answer", generation)
+                                    }
+                                }
+                            },
+                            MediaConstraints(),
+                        )
+                    }
                 }
 
                 override fun onSetFailure(error: String?) {
-                    recordStreamDiagnostic("remote description failed error=${error.orEmpty()}")
-                    failStream(error ?: "Failed to apply server offer", generation)
+                    scope.launch {
+                        if (generation != transportGeneration || peerConnection !== pc) return@launch
+                        recordStreamDiagnostic("remote description failed error=${error.orEmpty()}")
+                        failStream(error ?: "Failed to apply server offer", generation)
+                    }
                 }
             },
             SessionDescription(SessionDescription.Type.OFFER, preferred),
@@ -5888,19 +5931,32 @@ class NativeStreamClient(
                 recordStreamDiagnostic("ice candidates removed count=${candidates?.size ?: 0}")
             }
             override fun onAddStream(stream: MediaStream?) {
+                val video = stream?.videoTracks?.firstOrNull()
+                val audio = stream?.audioTracks?.firstOrNull()
                 recordStreamDiagnostic("media stream added video=${stream?.videoTracks?.size ?: 0} audio=${stream?.audioTracks?.size ?: 0}")
-                stream?.videoTracks?.firstOrNull()?.let(::attachVideo)
-                stream?.audioTracks?.firstOrNull()?.let {
-                    audioTrack = it
-                    it.setEnabled(!audioMuted)
-                    if (streamRecorder != null) attachRecordingAudioSink()
+                scope.launch {
+                    if (generation != transportGeneration) return@launch
+                    video?.let(::attachVideo)
+                    audio?.let {
+                        audioTrack = it
+                        it.setEnabled(!audioMuted)
+                        if (streamRecorder != null) attachRecordingAudioSink()
+                    }
                 }
             }
             override fun onRemoveStream(stream: MediaStream?) {
                 recordStreamDiagnostic("media stream removed video=${stream?.videoTracks?.size ?: 0} audio=${stream?.audioTracks?.size ?: 0}")
             }
             override fun onDataChannel(channel: DataChannel?) {
-                if (channel != null) attachDataChannel(channel)
+                if (channel != null) {
+                    scope.launch {
+                        if (generation != transportGeneration) {
+                            disposeDataChannel(channel)
+                            return@launch
+                        }
+                        attachDataChannel(channel)
+                    }
+                }
             }
             override fun onRenegotiationNeeded() {
                 recordStreamDiagnostic("renegotiation needed")
@@ -5908,21 +5964,27 @@ class NativeStreamClient(
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track()
                 recordStreamDiagnostic("track added kind=${track?.kind().orEmpty()} streams=${streams?.size ?: 0}")
-                if (track is VideoTrack) attachVideo(track)
-                if (track is AudioTrack) {
-                    audioTrack = track
-                    track.setEnabled(!audioMuted)
-                    if (streamRecorder != null) attachRecordingAudioSink()
+                scope.launch {
+                    if (generation != transportGeneration) return@launch
+                    if (track is VideoTrack) attachVideo(track)
+                    if (track is AudioTrack) {
+                        audioTrack = track
+                        track.setEnabled(!audioMuted)
+                        if (streamRecorder != null) attachRecordingAudioSink()
+                    }
                 }
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 recordStreamDiagnostic("transceiver track kind=${track?.kind().orEmpty()} media=${transceiver?.mediaType?.name ?: "unknown"}")
-                if (track is VideoTrack) attachVideo(track)
-                if (track is AudioTrack) {
-                    audioTrack = track
-                    track.setEnabled(!audioMuted)
-                    if (streamRecorder != null) attachRecordingAudioSink()
+                scope.launch {
+                    if (generation != transportGeneration) return@launch
+                    if (track is VideoTrack) attachVideo(track)
+                    if (track is AudioTrack) {
+                        audioTrack = track
+                        track.setEnabled(!audioMuted)
+                        if (streamRecorder != null) attachRecordingAudioSink()
+                    }
                 }
             }
         }) ?: error("Failed to create PeerConnection")
@@ -6181,61 +6243,67 @@ class NativeStreamClient(
 
     private fun attachVideo(track: VideoTrack) {
         val currentTrack = videoTrack
-        if (currentTrack?.id() == track.id() && currentTrack.state() != MediaStreamTrack.State.ENDED) {
-            currentTrack.setEnabled(true)
+        if (currentTrack?.id() == track.id() && runCatching { currentTrack.state() }.getOrNull() != MediaStreamTrack.State.ENDED) {
+            runCatching { currentTrack.setEnabled(true) }
             renderer?.let(::attachRendererSinkIfAvailable)
             return
         }
         // Keep an in-progress recording attached to the live video track.
         val activeRecorder = streamRecorder
-        if (activeRecorder != null && currentTrack != null) {
-            runCatching { currentTrack.removeSink(activeRecorder) }
+        if (activeRecorder != null) {
+            val previousRecordingTrack = recordingVideoTrack ?: currentTrack
+            if (previousRecordingTrack != null) {
+                runCatching { previousRecordingTrack.removeSink(activeRecorder) }
+            }
         }
         if (rendererSinkAttached) {
-            currentTrack?.removeSink(renderer)
+            runCatching { currentTrack?.removeSink(renderer) }
             rendererSinkAttached = false
         }
         videoTrack = track
-        track.setEnabled(true)
+        runCatching { track.setEnabled(true) }
         if (activeRecorder != null) {
-            track.addSink(activeRecorder)
+            recordingVideoTrack = track
+            runCatching { track.addSink(activeRecorder) }
         }
         renderer?.let(::attachRendererSinkIfAvailable)
-        recordStreamDiagnostic("video track attached id=${track.id()} state=${track.state()?.name ?: "unknown"} renderer=${renderer != null} sink=$rendererSinkAttached")
+        recordStreamDiagnostic("video track attached id=${track.id()} state=${runCatching { track.state()?.name }.getOrNull() ?: "unknown"} renderer=${renderer != null} sink=$rendererSinkAttached")
     }
 
     private fun flushPendingRemoteIceCandidates(pc: PeerConnection) {
-        while (pendingRemoteIceCandidates.isNotEmpty()) {
-            val candidate = pendingRemoteIceCandidates.removeFirst()
-            val added = pc.addIceCandidate(candidate)
+        val drained = synchronized(pendingRemoteIceCandidates) {
+            ArrayList<IceCandidate>(pendingRemoteIceCandidates.size).also { list ->
+                while (pendingRemoteIceCandidates.isNotEmpty()) {
+                    list.add(pendingRemoteIceCandidates.removeFirst())
+                }
+            }
+        }
+        for (candidate in drained) {
+            if (peerConnection !== pc) break
+            val added = runCatching { pc.addIceCandidate(candidate) }.getOrDefault(false)
             recordStreamDiagnostic("flushed buffered remote ICE accepted=$added ${candidate.diagnosticSummary()}")
         }
     }
 
     private fun disposeDataChannel(channel: DataChannel?) {
         if (channel == null) return
-        // Queue the dispose on the same single-thread executor the input sender uses,
-        // so dispose() can never run concurrently with channel.send() on the native
-        // object (use-after-free / "DataChannel has been disposed" during reconnects).
-        val executor = inputExecutor
-        if (!executor.isShutdown) {
-            executor.execute {
-                runCatching { channel.unregisterObserver() }
-                runCatching { channel.dispose() }
-            }
-            return
+        // Synchronize unregister+dispose with channel.state/bufferedAmount/send so
+        // PeerConnection.dispose() never races an in-flight async DataChannel.dispose().
+        synchronized(dataChannelLock) {
+            runCatching { channel.unregisterObserver() }
+            runCatching { channel.dispose() }
         }
-        runCatching { channel.unregisterObserver() }
-        runCatching { channel.dispose() }
     }
 
     private fun attachDataChannel(channel: DataChannel) {
         val label = channel.label()
         val normalizedLabel = label.lowercase(Locale.US)
         val role = InputDataChannelLabels.classify(label)
+        val generation = transportGeneration
+        val initialState = runCatching { channel.state() }.getOrNull()
         NativeInputDiagnostics.addRetained(
             key = "channel.$normalizedLabel",
-            message = "data channel attached label=$normalizedLabel role=$role state=${channel.state()}",
+            message = "data channel attached label=$normalizedLabel role=$role state=$initialState",
         )
         if (normalizedLabel == "stats_channel") {
             val previousStats = statsChannel
@@ -6245,7 +6313,8 @@ class NativeStreamClient(
             channel.registerObserver(object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) = Unit
                 override fun onStateChange() {
-                    NativeInputDiagnostics.add("stats channel state label=$normalizedLabel state=${channel.state()}")
+                    val state = runCatching { channel.state() }.getOrNull()
+                    NativeInputDiagnostics.add("stats channel state label=$normalizedLabel state=$state")
                 }
                 override fun onMessage(buffer: DataChannel.Buffer) {
                     handleStatsChannelMessage(buffer)
@@ -6261,7 +6330,8 @@ class NativeStreamClient(
             channel.registerObserver(object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) = Unit
                 override fun onStateChange() {
-                    NativeInputDiagnostics.add("control channel state label=$normalizedLabel state=${channel.state()}")
+                    val state = runCatching { channel.state() }.getOrNull()
+                    NativeInputDiagnostics.add("control channel state label=$normalizedLabel state=$state")
                 }
                 override fun onMessage(buffer: DataChannel.Buffer) {
                     dlssStats.receive(buffer.data)
@@ -6284,16 +6354,21 @@ class NativeStreamClient(
         channel.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
             override fun onStateChange() {
+                val state = runCatching { channel.state() }.getOrNull()
                 NativeInputDiagnostics.addRetained(
                     key = "channel.$normalizedLabel",
-                    message = "input channel state label=$normalizedLabel role=$role state=${channel.state()}",
+                    message = "input channel state label=$normalizedLabel role=$role state=$state",
                 )
-                if (channel.state() == DataChannel.State.OPEN) {
-                    inputDropLogged = false
-                    NativeInputDiagnostics.add("input channel open label=$normalizedLabel")
-                    updateHapticsAdvertisement(force = true)
-                    schedulePrimeConnectedGamepadState(reason = "channel open $normalizedLabel")
-                    tryPrimeMouseInput(reason = "channel_open_$normalizedLabel")
+                if (state == DataChannel.State.OPEN) {
+                    scope.launch {
+                        if (generation != transportGeneration) return@launch
+                        if (channel !== reliableInput && channel !== partiallyReliableInput) return@launch
+                        inputDropLogged = false
+                        NativeInputDiagnostics.add("input channel open label=$normalizedLabel")
+                        updateHapticsAdvertisement(force = true)
+                        schedulePrimeConnectedGamepadState(reason = "channel open $normalizedLabel")
+                        tryPrimeMouseInput(reason = "channel_open_$normalizedLabel")
+                    }
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
@@ -7176,41 +7251,56 @@ class NativeStreamClient(
     }
 
     private fun sendInput(bytes: ByteArray, partiallyReliable: Boolean, fallbackToReliable: Boolean): Boolean {
-        val channel = if (partiallyReliable && partiallyReliableInput?.state() == DataChannel.State.OPEN) {
-            partiallyReliableInput
-        } else if (partiallyReliable && !fallbackToReliable) {
-            null
-        } else {
-            reliableInput
+        val channel: DataChannel?
+        val channelState: DataChannel.State?
+        val bufferedAmount: Long
+        synchronized(dataChannelLock) {
+            val partial = partiallyReliableInput
+            val reliable = reliableInput
+            val partialState = partial?.let { runCatching { it.state() }.getOrNull() }
+            val chosen = if (partiallyReliable && partialState == DataChannel.State.OPEN) {
+                partial
+            } else if (partiallyReliable && !fallbackToReliable) {
+                null
+            } else {
+                reliable
+            }
+            channel = chosen
+            channelState = chosen?.let { runCatching { it.state() }.getOrNull() }
+            bufferedAmount = if (channelState == DataChannel.State.OPEN) {
+                runCatching { chosen?.bufferedAmount() ?: Long.MAX_VALUE }.getOrDefault(Long.MAX_VALUE)
+            } else {
+                0L
+            }
         }
-        if (channel?.state() != DataChannel.State.OPEN) {
+        if (channel == null || channelState != DataChannel.State.OPEN) {
             if (!inputDropLogged) {
                 inputDropLogged = true
                 NativeInputDiagnostics.addRetained(
                     key = "input.last-drop",
-                    message = "input dropped noOpenChannel requestedPartial=$partiallyReliable reliable=${reliableInput?.state()} partial=${partiallyReliableInput?.state()} bytes=${bytes.size}",
+                    message = "input dropped noOpenChannel requestedPartial=$partiallyReliable bytes=${bytes.size}",
                 )
             }
             return false
         }
-        val bufferedAmount = channel.bufferedAmount()
         if (bufferedAmount > 65536) {
             NativeInputDiagnostics.retainThrottled(
                 key = "input.last-drop",
                 minimumIntervalMs = INPUT_BACKPRESSURE_DIAGNOSTIC_INTERVAL_MS,
             ) {
-                "input dropped backpressure requestedPartial=$partiallyReliable label=${channel.label()} " +
-                    "bufferedAmount=$bufferedAmount bytes=${bytes.size}"
+                "input dropped backpressure requestedPartial=$partiallyReliable bufferedAmount=$bufferedAmount bytes=${bytes.size}"
             }
             return false
         }
         val generation = transportGeneration
         inputScope.launch {
             if (generation != transportGeneration) return@launch
-            if (channel !== reliableInput && channel !== partiallyReliableInput) return@launch
-            if (channel.state() != DataChannel.State.OPEN) return@launch
-            runCatching {
-                channel.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap(bytes), true))
+            synchronized(dataChannelLock) {
+                if (channel !== reliableInput && channel !== partiallyReliableInput) return@launch
+                if (runCatching { channel.state() }.getOrNull() != DataChannel.State.OPEN) return@launch
+                runCatching {
+                    channel.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap(bytes), true))
+                }
             }
         }
         return true

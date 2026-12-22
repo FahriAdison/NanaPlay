@@ -18,11 +18,19 @@ private data class SettingsBackup(
     val settings: AppSettings,
 )
 
-internal fun encodeSettingsBackup(settings: AppSettings): ByteArray {
+internal fun encodeSettingsBackup(
+    settings: AppSettings,
+    includeProxyCredentials: Boolean = false,
+): ByteArray {
+    val sanitizedSettings = if (includeProxyCredentials) {
+        settings
+    } else {
+        settings.copy(stream = settings.stream.copy(sessionProxyUrl = ""))
+    }
     val backup = SettingsBackup(
         format = SETTINGS_BACKUP_FORMAT,
         version = SETTINGS_BACKUP_VERSION,
-        settings = settings,
+        settings = sanitizedSettings,
     )
     return OpenNowJson.encodeToString(backup).toByteArray(Charsets.UTF_8).also {
         require(it.size <= MAX_SETTINGS_BACKUP_BYTES) { "Settings backup is too large" }

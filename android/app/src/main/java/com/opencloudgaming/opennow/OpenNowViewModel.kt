@@ -338,12 +338,36 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private var activeSubscriptionJob: Job? = null
+    private var accountConnectorsJob: Job? = null
+    private var regionsJob: Job? = null
     private var pendingActiveSessionLaunch: PendingActiveSessionLaunch? = null
     private var loginJob: Job? = null
     private var androidUpdateJob: Job? = null
     private var androidUpdateAutoJob: Job? = null
     private var settingsRefreshJob: Job? = null
     private var authRefreshJob: Job? = null
+
+    private fun cancelAccountScopedJobs() {
+        pollingGeneration++
+        launchJob?.cancel()
+        launchJob = null
+        retryQueueJob?.cancel()
+        retryQueueJob = null
+        gamesJob?.cancel()
+        gamesJob = null
+        catalogServerSearchJob?.cancel()
+        catalogServerSearchJob = null
+        activeSubscriptionJob?.cancel()
+        activeSubscriptionJob = null
+        accountConnectorsJob?.cancel()
+        accountConnectorsJob = null
+        regionsJob?.cancel()
+        regionsJob = null
+        authRefreshJob?.cancel()
+        authRefreshJob = null
+        settingsRefreshJob?.cancel()
+        settingsRefreshJob = null
+    }
 
     private var announcementsChecked = false
 
@@ -539,7 +563,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             val restoreResult = restoreAuthSession()
-            val providers = runCatching { authRepository.loginProviders() }.getOrDefault(listOf(defaultProvider()))
+            val providers = runCatchingCancellable { authRepository.loginProviders() }.getOrDefault(listOf(defaultProvider()))
             val restored = restoreResult.getOrNull()
             val activeSession = restored ?: authStore.activeSession()
             val selected = activeSession?.provider ?: authStore.state.value.selectedProvider ?: providers.firstOrNull() ?: defaultProvider()
@@ -580,7 +604,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun restoreAuthSession(throwOnRefreshFailure: Boolean = false): Result<AuthSession?> =
         authRestoreMutex.withLock {
-            runCatching {
+            runCatchingCancellable {
                 authRepository.restore(
                     throwOnRefreshFailure = throwOnRefreshFailure,
                     removeExpiredSessionOnFailure = !throwOnRefreshFailure,
@@ -1162,6 +1186,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             pendingActiveSessionLaunch = null
             OpenNowAnalytics.capture(event = "user_logged_out")
+            cancelAccountScopedJobs()
             OpenNowAnalytics.reset()
             authRepository.logout()
             val nextSession = authStore.activeSession()
@@ -1176,6 +1201,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     connectorActionStore = null,
                     games = emptyList(),
                     libraryGames = emptyList(),
+                    catalogResult = CatalogBrowseResult(emptyList()),
                     libraryFilterIds = emptyList(),
                     streamSession = null,
                     activeStreamSettings = null,
@@ -1238,7 +1264,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     }
                     return@launch
                 }
-                gamesJob?.cancel()
+                cancelAccountScopedJobs()
                 _state.update { current ->
                     current.copy(
                         authSession = session,
@@ -1281,6 +1307,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun logoutAll() {
+        cancelAccountScopedJobs()
         pendingActiveSessionLaunch = null
         authRepository.logoutAll()
         _state.update {
@@ -1293,6 +1320,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 connectorActionStore = null,
                 games = emptyList(),
                 libraryGames = emptyList(),
+                catalogResult = CatalogBrowseResult(emptyList()),
                 libraryFilterIds = emptyList(),
                 streamSession = null,
                 activeStreamSettings = null,
@@ -1678,13 +1706,13 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val token = accountConnectorAuthToken(session)
         coroutineScope {
             val subscription = async {
-                runCatching {
+                runCatchingCancellable {
                     val vpcId = catalogRepository.getVpcId(token, session.provider.streamingServiceUrl)
                     subscriptionRepository.fetchSubscription(token, session.user.userId, vpcId)
                 }.getOrNull()
             }
             val regions = async {
-                runCatching { fetchDynamicRegions(http, token, session.provider.streamingServiceUrl).first }
+                runCatchingCancellable { fetchDynamicRegions(http, token, session.provider.streamingServiceUrl).first }
                     .getOrDefault(emptyList())
             }
             val fetchedSubscription = subscription.await()
@@ -1715,6 +1743,12 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     refreshAccountConnectorsAfterLinking()
                 }
                 .onFailure { error ->
+                    if (error is TimeoutCancellationException) {
+                        val message = "Store connection request timed out"
+                        Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
+                        _state.update { it.copy(connectorActionStore = null, error = message) }
+                        return@onFailure
+                    }
                     if (error is CancellationException) return@onFailure
                     val message = error.message ?: "Failed to start store connection"
                     Toast.makeText(getApplication(), message, Toast.LENGTH_SHORT).show()
@@ -1804,7 +1838,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         if (snapshot.regionPingsLoading || snapshot.regions.isEmpty()) return
         viewModelScope.launch {
             _state.update { it.copy(regionPingsLoading = true) }
-            val pings = runCatching {
+            val pings = runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     printedWasteRepository.pingRegions(snapshot.regions).associate { it.url to it.pingMs }
                 }
@@ -1825,7 +1859,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val snapshot = state.value
         val session = snapshot.authSession
         val provider = session?.provider ?: snapshot.selectedProvider
-        val token = session?.let { runCatching { accountConnectorAuthToken(it) }.getOrNull() }
+        val token = session?.let { runCatchingCancellable { accountConnectorAuthToken(it) }.getOrNull() }
         val result = testGfnNetwork(
             context = getApplication(),
             http = http,
@@ -2431,8 +2465,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             "stream",
             "Stop requested status=${beforeStop.streamStatus} session=${beforeStop.streamSession?.shortDebugId().orEmpty()} game=${beforeStop.streamGame?.title.orEmpty()}",
         )
+        pollingGeneration++
         launchJob?.cancel()
         launchJob = null
+        retryQueueJob?.cancel()
+        retryQueueJob = null
         stopJob?.cancel()
         pendingActiveSessionLaunch = null
         resetThermalWarningState()
@@ -2445,7 +2482,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             val session = snapshot.streamSession
             val streamSettings = snapshot.activeStreamSettings ?: effectiveStreamSettings()
             if (auth != null && session != null) {
-                runCatching { sessionRepository.stopSession(auth.tokens.idToken ?: auth.tokens.accessToken, session, streamSettings, appLaunchMode = currentAppLaunchMode(snapshot.streamGame)) }
+                runCatchingCancellable { sessionRepository.stopSession(auth.tokens.idToken ?: auth.tokens.accessToken, session, streamSettings, appLaunchMode = currentAppLaunchMode(snapshot.streamGame)) }
                     .onSuccess {
                         lastStoppedSessionId = session.sessionId
                         sessionTimerAnchorStore.clear(session.sessionId)
@@ -2455,12 +2492,12 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             } else if (auth != null) {
                 val token = auth.tokens.idToken ?: auth.tokens.accessToken
                 val active = snapshot.activeSession
-                    ?: runCatching {
+                    ?: runCatchingCancellable {
                         sessionRepository.getActiveSessions(token, effectiveStreamingBaseUrl(auth), streamSettings, appLaunchMode = currentAppLaunchMode(snapshot.streamGame))
                             .firstOrNull { it.status in setOf(1, 2, 3) }
                     }.getOrNull()
                 if (active != null) {
-                    runCatching { sessionRepository.stopActiveSession(token, active, streamSettings, appLaunchMode = currentAppLaunchMode(snapshot.streamGame)) }
+                    runCatchingCancellable { sessionRepository.stopActiveSession(token, active, streamSettings, appLaunchMode = currentAppLaunchMode(snapshot.streamGame)) }
                         .onSuccess {
                             lastStoppedSessionId = active.sessionId
                             sessionTimerAnchorStore.clear(active.sessionId)
@@ -2955,8 +2992,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             "queue",
             "PrintedWaste selection game=${game.title} zone=${hostForDebug(zoneUrl)} auto=${zoneUrl == null} pingMs=${pingMs ?: -1}",
         )
+        pollingGeneration++
         launchJob?.cancel()
         launchJob = null
+        retryQueueJob?.cancel()
+        retryQueueJob = null
         _state.update {
             it.copy(
                 pendingPrintedWasteGame = null,
@@ -3457,7 +3497,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 // Bound the whole recovery so a wedged server can never leave the UI
                 // stuck on "Reconnecting stream" forever (see onFailure below).
                 withTimeout(STREAM_RECOVERY_TIMEOUT_MS) {
-                    val resolvedAppId = runCatching {
+                    val resolvedAppId = runCatchingCancellable {
                         resolveFallbackLaunchAppId(
                             token = token,
                             game = game,
@@ -3823,37 +3863,50 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+        activeSubscriptionJob?.cancel()
         val subscriptionJob = viewModelScope.launch {
             val sub = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val vpcId = catalogRepository.getVpcId(token, session.provider.streamingServiceUrl)
                     subscriptionRepository.fetchSubscription(token, session.user.userId, vpcId)
                 }.getOrNull()
             }
+            if (!state.value.authSession.isSameAuthAccount(session)) return@launch
             persistSubscriptionTier(session, sub)
             _state.update { current ->
+                val active = current.authSession
+                if (!active.isSameAuthAccount(session)) return@update current
                 current.copy(
-                    authSession = current.authSession?.let { active ->
-                        if (active.isSameAuthAccount(session)) active.withSubscriptionTier(sub) else active
-                    },
+                    authSession = active!!.withSubscriptionTier(sub),
                     savedAccounts = savedAccountsSnapshot(),
                     subscriptionInfo = sub,
                 )
             }
         }
         activeSubscriptionJob = subscriptionJob
-        val accountConnectorsJob = viewModelScope.launch {
-            _state.update { it.copy(loadingAccountConnectors = true) }
+        accountConnectorsJob?.cancel()
+        accountConnectorsJob = viewModelScope.launch {
+            _state.update { current ->
+                if (!current.authSession.isSameAuthAccount(session)) current
+                else current.copy(loadingAccountConnectors = true)
+            }
             val connectors = withContext(Dispatchers.IO) {
-                runCatching { accountConnectorRepository.fetchConnectors(token) }.getOrDefault(emptyList())
+                runCatchingCancellable { accountConnectorRepository.fetchConnectors(token) }.getOrDefault(emptyList())
             }
-            _state.update { it.copy(accountConnectors = connectors, loadingAccountConnectors = false) }
+            _state.update { current ->
+                if (!current.authSession.isSameAuthAccount(session)) current
+                else current.copy(accountConnectors = connectors, loadingAccountConnectors = false)
+            }
         }
-        val regionsJob = viewModelScope.launch {
+        regionsJob?.cancel()
+        regionsJob = viewModelScope.launch {
             val regions = withContext(Dispatchers.IO) {
-                runCatching { fetchDynamicRegions(http, token, session.provider.streamingServiceUrl).first }.getOrDefault(emptyList())
+                runCatchingCancellable { fetchDynamicRegions(http, token, session.provider.streamingServiceUrl).first }.getOrDefault(emptyList())
             }
-            _state.update { it.copy(regions = regions) }
+            _state.update { current ->
+                if (!current.authSession.isSameAuthAccount(session)) current
+                else current.copy(regions = regions)
+            }
         }
         gamesJob?.cancel()
         gamesJob = viewModelScope.launch {
@@ -3943,8 +3996,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     Triple(main, mergedLibrary, catalog)
                 }
             }.onSuccess { (main, library, catalog) ->
-                _state.update {
-                    it.copy(
+                if (!state.value.authSession.isSameAuthAccount(session)) return@onSuccess
+                _state.update { current ->
+                    if (!current.authSession.isSameAuthAccount(session)) return@update current
+                    current.copy(
                         games = main,
                         libraryGames = library,
                         catalogResult = catalog,
@@ -4464,14 +4519,25 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                         } catch (_: Throwable) {
                             null
                         }
+                        if (currentGeneration != pollingGeneration) return null
                         val refreshedTokens = refreshedSession?.tokens
                         val newToken = refreshedTokens?.idToken ?: refreshedTokens?.accessToken
-                        if (!newToken.isNullOrBlank() && refreshedTokens != null) {
+                        val currentAuthSnapshot = state.value.authSession
+                        if (
+                            !newToken.isNullOrBlank() &&
+                            refreshedSession != null &&
+                            refreshedTokens != null &&
+                            currentAuthSnapshot != null &&
+                            refreshedSession.isSameAuthAccount(currentAuthSnapshot)
+                        ) {
                             currentToken = newToken
                             _state.update { s ->
-                                s.authSession?.let { currentAuth ->
-                                    s.copy(authSession = currentAuth.copy(tokens = refreshedTokens))
-                                } ?: s
+                                val activeAuth = s.authSession
+                                if (activeAuth != null && refreshedSession.isSameAuthAccount(activeAuth)) {
+                                    s.copy(authSession = activeAuth.copy(tokens = refreshedTokens))
+                                } else {
+                                    s
+                                }
                             }
                             recordDebugEvent("queue", "Token refresh succeeded for queue polling; retrying immediately")
                             continue
@@ -4813,8 +4879,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val auth = snapshot.authSession
         val returnPage = snapshot.streamReturnPage ?: AppPage.Home
         recordDebugEvent("stream", "User chose try another server after video offer timeout game=${game?.title}")
+        pollingGeneration++
         launchJob?.cancel()
         launchJob = null
+        retryQueueJob?.cancel()
+        retryQueueJob = null
         CellularNetworkStatus.stopMonitoring(getApplication())
         resetThermalWarningState()
         _state.update {

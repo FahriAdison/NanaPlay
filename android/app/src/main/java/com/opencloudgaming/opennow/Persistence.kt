@@ -52,6 +52,8 @@ class ExternalPrefs private constructor(context: Context, val name: String) {
     private val fallbackFile: File
     private val data = mutableMapOf<String, String>()
     private val lock = Any()
+    private var writeRevision = 0L
+    private var committedRevision = 0L
     // Single-thread dispatcher: apply() writes are serialized in submission order
     // (last-write-wins) without blocking the caller.
     // SupervisorJob so one failed write never cancels the scope (a dead scope
@@ -180,12 +182,14 @@ class ExternalPrefs private constructor(context: Context, val name: String) {
         }
     }
 
-    private fun save(mapSnapshot: Map<String, String>) {
+    private fun save(mapSnapshot: Map<String, String>, revision: Long) {
         synchronized(lock) {
+            if (revision < committedRevision) return
             val success = writeToFile(primaryFile, mapSnapshot)
             if (!success) {
                 writeToFile(fallbackFile, mapSnapshot)
             }
+            committedRevision = revision
         }
     }
 
@@ -256,12 +260,12 @@ class ExternalPrefs private constructor(context: Context, val name: String) {
         //   - The caller is never blocked by IO
         //   - Writes are still dispatched in submission order (last-write-wins guaranteed)
         fun apply() {
-            val snapshot = synchronized(lock) {
+            val (snapshot, revision) = synchronized(lock) {
                 actions.forEach { it() }
                 actions.clear()
-                data.toMap()
+                data.toMap() to ++writeRevision
             }
-            writeScope.launch { save(snapshot) }
+            writeScope.launch { save(snapshot, revision) }
         }
 
         // Single synchronized block keeps action application, snapshot capture, and file
@@ -271,8 +275,11 @@ class ExternalPrefs private constructor(context: Context, val name: String) {
             actions.forEach { it() }
             actions.clear()
             val snapshot = data.toMap()
+            val revision = ++writeRevision
             val success = writeToFile(primaryFile, snapshot)
-            if (!success) writeToFile(fallbackFile, snapshot) else true
+            val result = if (!success) writeToFile(fallbackFile, snapshot) else true
+            committedRevision = revision
+            result
         }
     }
 }
@@ -308,6 +315,7 @@ class SettingsStore(context: Context) {
     // Single-thread background writer: every persist runs here in submission order, so the
     // calling thread (settings clicks, per-frame slider drags) never blocks on disk I/O.
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val persistOrderLock = Any()
     private val cell = AtomicSettingsCell(
         load()
             .withCurrentStreamPresentationDefaults(androidTvProfile)
@@ -346,30 +354,26 @@ class SettingsStore(context: Context) {
         copy(stream = stream.copy(sessionProxyUrl = ""))
 
     fun update(transform: (AppSettings) -> AppSettings) {
-        var previous: AppSettings? = null
-        var next: AppSettings? = null
-        // Atomic read-modify-write on the in-memory state; the transform must be pure.
-        cell.update { current ->
-            previous = current
-            next = transform(current)
+        // Keep in-memory state transition and persistScope enqueue order strictly identical.
+        synchronized(persistOrderLock) {
+            val previous = cell.value
+            val next = transform(previous)
                 .withCurrentStreamPresentationDefaults(androidTvProfile)
                 .normalizedForAndroid()
-            next!!
+            cell.replace(next)
+            persistSettings(previous, next)
         }
-        persistSettings(previous, next ?: return)
     }
 
     fun replace(next: AppSettings) {
-        var previous: AppSettings? = null
-        var normalized: AppSettings? = null
-        cell.update { current ->
-            previous = current
-            normalized = next
+        synchronized(persistOrderLock) {
+            val previous = cell.value
+            val normalized = next
                 .withCurrentStreamPresentationDefaults(androidTvProfile)
                 .normalizedForAndroid()
-            normalized!!
+            cell.replace(normalized)
+            persistSettings(previous, normalized)
         }
-        persistSettings(previous, normalized ?: return)
     }
 
     /**
@@ -776,6 +780,8 @@ class CatalogCacheStore(context: Context) {
 class QueuedGameStore(context: Context) {
     private val prefs = ExternalPrefs.get(context, STORE_NAME)
     private val lock = Any()
+    private var writeRevision = 0L
+    private var committedRevision = 0L
 
     fun load(): List<String> {
         val raw = prefs.getString(KEY_QUEUED_GAME_KEYS, null) ?: return emptyList()

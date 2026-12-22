@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -97,13 +98,16 @@ internal class LocalTvConnector {
 
     fun startHosting() {
         if (serverSocket != null) return
-        _state.value = _state.value.copy(busy = true, error = null, connectedTvName = null)
+        if (!hostingStarting.compareAndSet(false, true)) return
+        _state.update { it.copy(busy = true, error = null, connectedTvName = null) }
         scope.launch {
-            runCatching {
+            var createdServer: ServerSocket? = null
+            try {
                 val address = privateLanAddress() ?: error("Connect the TV to a private Wi-Fi or Ethernet network first")
                 val keyPair = generateEcKeyPair()
                 val code = (random.nextInt(9_000) + 1_000).toString()
                 val server = ServerSocket(0, 8, address).apply { reuseAddress = true }
+                createdServer = server
                 hostKeyPair = keyPair
                 pairingCode = code
                 pairingExpiresAtMs = System.currentTimeMillis() + PAIRING_LIFETIME_MS
@@ -120,52 +124,68 @@ internal class LocalTvConnector {
                     .appendQueryParameter("k", base64Url(keyPair.public.encoded))
                     .build()
                     .toString()
-                _state.value = LocalTvConnectorState(
-                    hosting = true,
-                    pairUri = pairUri,
-                    pairingCode = code,
-                    requestTrustedAccess = _state.value.requestTrustedAccess,
-                )
+                _state.update { current ->
+                    LocalTvConnectorState(
+                        hosting = true,
+                        pairUri = pairUri,
+                        pairingCode = code,
+                        requestTrustedAccess = current.requestTrustedAccess,
+                    )
+                }
                 acceptLoop(server, address)
-            }.onFailure { error ->
-                closeHost()
-                _state.value = LocalTvConnectorState(
-                    error = error.message ?: "Could not start TV connector",
-                    requestTrustedAccess = _state.value.requestTrustedAccess,
-                )
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                val currentServer = serverSocket
+                if (createdServer != null && currentServer === createdServer) {
+                    closeHost()
+                } else {
+                    runCatching { createdServer?.close() }
+                }
+                _state.update { current ->
+                    LocalTvConnectorState(
+                        error = error.message ?: "Could not start TV connector",
+                        requestTrustedAccess = current.requestTrustedAccess,
+                    )
+                }
+            } finally {
+                hostingStarting.set(false)
             }
-        }.also { hostingStarting.set(false) }
+        }
     }
 
     fun stopHosting() {
         closeHost()
-        _state.value = LocalTvConnectorState(
-            connectedTvName = _state.value.connectedTvName,
-            requestTrustedAccess = _state.value.requestTrustedAccess,
-        )
+        _state.update { current ->
+            LocalTvConnectorState(
+                connectedTvName = current.connectedTvName,
+                requestTrustedAccess = current.requestTrustedAccess,
+            )
+        }
     }
 
     fun refreshPairingCode() {
         closeHost()
-        _state.value = LocalTvConnectorState(requestTrustedAccess = _state.value.requestTrustedAccess)
+        _state.update { current -> LocalTvConnectorState(requestTrustedAccess = current.requestTrustedAccess) }
         startHosting()
     }
 
     fun setPhoneTrustRequest(enabled: Boolean) {
-        _state.value = _state.value.copy(requestTrustedAccess = enabled, error = null, message = null)
+        _state.update { it.copy(requestTrustedAccess = enabled, error = null, message = null) }
     }
 
     fun setPairedDeviceTrusted(trusted: Boolean) {
         if (_state.value.pairedDeviceName == null) return
-        _state.value = _state.value.copy(
-            pairedDeviceTrusted = trusted,
-            message = if (trusted) "Trusted remote access enabled" else "Sensitive remote controls disabled",
-        )
+        _state.update {
+            it.copy(
+                pairedDeviceTrusted = trusted,
+                message = if (trusted) "Trusted remote access enabled" else "Sensitive remote controls disabled",
+            )
+        }
     }
 
     fun forgetPhoneTarget() {
         phoneTarget = null
-        _state.value = _state.value.copy(connectedTvName = null, error = null)
+        _state.update { it.copy(connectedTvName = null, error = null) }
     }
 
     fun isPairUri(uri: Uri?): Boolean =
@@ -173,9 +193,9 @@ internal class LocalTvConnector {
 
     fun pairPhone(uri: Uri) {
         if (!isPairUri(uri)) return
-        _state.value = _state.value.copy(busy = true, error = null)
+        _state.update { it.copy(busy = true, error = null) }
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val host = uri.getQueryParameter("h")?.takeIf(::isPrivateIpv4Text)
                     ?: error("Pairing QR has no valid private TV address")
                 val port = uri.getQueryParameter("p")?.toIntOrNull()?.takeIf { it in 1..65535 }
@@ -197,16 +217,20 @@ internal class LocalTvConnector {
                 )
                 if (response.first != STATUS_OK) error(response.second.ifBlank { "TV rejected pairing" })
                 phoneTarget = PhoneTarget(host, port, phoneKeys, shared)
-                _state.value = LocalTvConnectorState(
-                    connectedTvName = response.second.ifBlank { "NanaPlay TV" },
-                    requestTrustedAccess = requestTrustedAccess,
-                )
+                _state.update {
+                    LocalTvConnectorState(
+                        connectedTvName = response.second.ifBlank { "NanaPlay TV" },
+                        requestTrustedAccess = requestTrustedAccess,
+                    )
+                }
             }.onFailure { error ->
                 phoneTarget = null
-                _state.value = LocalTvConnectorState(
-                    error = error.message ?: "Could not pair with TV",
-                    requestTrustedAccess = _state.value.requestTrustedAccess,
-                )
+                _state.update { current ->
+                    LocalTvConnectorState(
+                        error = error.message ?: "Could not pair with TV",
+                        requestTrustedAccess = current.requestTrustedAccess,
+                    )
+                }
             }
         }
     }
@@ -214,12 +238,12 @@ internal class LocalTvConnector {
     fun sendLaunch(gameId: String, title: String?) {
         val target = phoneTarget
         if (target == null) {
-            _state.value = _state.value.copy(error = "Pair with a TV first")
+            _state.update { it.copy(error = "Pair with a TV first") }
             return
         }
-        _state.value = _state.value.copy(busy = true, error = null)
+        _state.update { it.copy(busy = true, error = null) }
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val requestId = UUID.randomUUID().toString()
                 val safeTitle = title.orEmpty().replace('\n', ' ').take(160)
                 val plaintext = "${System.currentTimeMillis()}\n$requestId\n${gameId.replace('\n', ' ').take(200)}\n$safeTitle"
@@ -233,9 +257,9 @@ internal class LocalTvConnector {
                     ciphertext = encrypted.ciphertext,
                 )
                 if (response.first != STATUS_OK) error(response.second.ifBlank { "TV rejected launch" })
-                _state.value = _state.value.copy(busy = false, error = null)
+                _state.update { it.copy(busy = false, error = null) }
             }.onFailure { error ->
-                _state.value = _state.value.copy(busy = false, error = error.message ?: "Could not send launch to TV")
+                _state.update { it.copy(busy = false, error = error.message ?: "Could not send launch to TV") }
             }
         }
     }
@@ -243,12 +267,12 @@ internal class LocalTvConnector {
     fun sendSignIn(session: AuthSession) {
         val target = phoneTarget
         if (target == null) {
-            _state.value = _state.value.copy(error = "Pair with a TV first")
+            _state.update { it.copy(error = "Pair with a TV first") }
             return
         }
-        _state.value = _state.value.copy(busy = true, error = null, message = null)
+        _state.update { it.copy(busy = true, error = null, message = null) }
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val requestId = UUID.randomUUID().toString()
                 val sessionJson = OpenNowJson.encodeToString(session)
                 val plaintext = "${System.currentTimeMillis()}\n$requestId\n$sessionJson"
@@ -262,9 +286,9 @@ internal class LocalTvConnector {
                     ciphertext = encrypted.ciphertext,
                 )
                 if (response.first != STATUS_OK) error(response.second.ifBlank { "TV rejected sign-in" })
-                _state.value = _state.value.copy(busy = false, error = null, message = "Sign-in sent securely to TV")
+                _state.update { it.copy(busy = false, error = null, message = "Sign-in sent securely to TV") }
             }.onFailure { error ->
-                _state.value = _state.value.copy(busy = false, error = error.message ?: "Could not sign in TV")
+                _state.update { it.copy(busy = false, error = error.message ?: "Could not sign in TV") }
             }
         }
     }
@@ -272,17 +296,17 @@ internal class LocalTvConnector {
     fun sendRemoteAction(action: String, value: String? = null) {
         val target = phoneTarget
         if (target == null) {
-            _state.value = _state.value.copy(error = "Pair with a TV first")
+            _state.update { it.copy(error = "Pair with a TV first") }
             return
         }
         val safeAction = action.trim().takeIf { it.matches(Regex("[a-z0-9_]{1,48}")) } ?: run {
-            _state.value = _state.value.copy(error = "Remote action is invalid")
+            _state.update { it.copy(error = "Remote action is invalid") }
             return
         }
         val safeValue = value.orEmpty().replace('\n', ' ').take(240)
-        _state.value = _state.value.copy(busy = true, error = null, message = null)
+        _state.update { it.copy(busy = true, error = null, message = null) }
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val plaintext = "${System.currentTimeMillis()}\n${UUID.randomUUID()}\n$safeAction\n$safeValue"
                 val encrypted = encrypt(target.sharedKey, plaintext)
                 val response = sendFrame(
@@ -294,9 +318,9 @@ internal class LocalTvConnector {
                     ciphertext = encrypted.ciphertext,
                 )
                 if (response.first != STATUS_OK) error(response.second.ifBlank { "TV rejected remote command" })
-                _state.value = _state.value.copy(busy = false, error = null, message = response.second)
+                _state.update { it.copy(busy = false, error = null, message = response.second) }
             }.onFailure { error ->
-                _state.value = _state.value.copy(busy = false, error = error.message ?: "Could not control TV")
+                _state.update { it.copy(busy = false, error = error.message ?: "Could not control TV") }
             }
         }
     }
@@ -357,14 +381,16 @@ internal class LocalTvConnector {
         pairingCode = null
         val deviceName = lines.getOrNull(1)?.take(80)?.ifBlank { "Android phone" } ?: "Android phone"
         val trustRequested = lines.getOrNull(2) == "1"
-        _state.value = _state.value.copy(
-            pairedDeviceName = deviceName,
-            pairedDeviceTrusted = false,
-            trustRequestedByDevice = trustRequested,
-            busy = false,
-            error = null,
-            message = if (trustRequested) "$deviceName requested trusted remote access" else "$deviceName paired for game launching",
-        )
+        _state.update {
+            it.copy(
+                pairedDeviceName = deviceName,
+                pairedDeviceTrusted = false,
+                trustRequestedByDevice = trustRequested,
+                busy = false,
+                error = null,
+                message = if (trustRequested) "$deviceName requested trusted remote access" else "$deviceName paired for game launching",
+            )
+        }
         return STATUS_OK to safeDeviceName()
     }
 

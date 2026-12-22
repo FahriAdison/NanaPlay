@@ -12,10 +12,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -35,6 +41,8 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -45,10 +53,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.Credentials
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.Closeable
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.BindException
@@ -261,6 +271,7 @@ val OpenNowJson: Json = Json {
     explicitNulls = false
     isLenient = true
     encodeDefaults = true
+    coerceInputValues = true
 }
 
 fun defaultHttpClient(): OkHttpClient =
@@ -703,28 +714,54 @@ private suspend fun OkHttpClient.awaitText(request: Request): Pair<Int, String> 
     withContext(Dispatchers.IO) {
         val requestBody = OpenNowHttpDiagnostics.captureRequestBody(request)
         val startedAtMs = SystemClock.elapsedRealtime()
-        try {
-            newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                OpenNowHttpDiagnostics.record(
-                    request = request,
-                    requestBody = requestBody,
-                    statusCode = response.code,
-                    responseBody = text,
-                    elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
-                )
-                response.code to text
-            }
-        } catch (error: Throwable) {
-            OpenNowHttpDiagnostics.record(
-                request = request,
-                requestBody = requestBody,
-                statusCode = null,
-                responseBody = "",
-                elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
-                error = error,
-            )
-            throw error
+        val call = newCall(request)
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    OpenNowHttpDiagnostics.record(
+                        request = request,
+                        requestBody = requestBody,
+                        statusCode = null,
+                        responseBody = "",
+                        elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
+                        error = e,
+                    )
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            val text = res.body?.string().orEmpty()
+                            OpenNowHttpDiagnostics.record(
+                                request = request,
+                                requestBody = requestBody,
+                                statusCode = res.code,
+                                responseBody = text,
+                                elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
+                            )
+                            if (continuation.isActive) {
+                                continuation.resume(res.code to text)
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        OpenNowHttpDiagnostics.record(
+                            request = request,
+                            requestBody = requestBody,
+                            statusCode = null,
+                            responseBody = "",
+                            elapsedMs = SystemClock.elapsedRealtime() - startedAtMs,
+                            error = error,
+                        )
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(error)
+                        }
+                    }
+                }
+            })
         }
     }
 
@@ -993,7 +1030,7 @@ class GfnAuthRepository(
             }
             var session = restored
             if (session.tokens.clientToken.isNullOrBlank() || isNearExpiry(session.tokens.clientTokenExpiresAt, CLIENT_TOKEN_REFRESH_WINDOW_MS)) {
-                val withClientToken = runCatching { ensureClientToken(session.tokens) }.getOrElse { session.tokens }
+                val withClientToken = runCatchingCancellable { ensureClientToken(session.tokens) }.getOrElse { session.tokens }
                 if (withClientToken != session.tokens) {
                     val updatedSession = session.copy(tokens = withClientToken)
                     if (!authStore.updateSessionIfUnchanged(session, updatedSession)) {
@@ -1032,7 +1069,7 @@ class GfnAuthRepository(
         val authUrl = buildAuthUrl(provider, challenge, port)
         val code = coroutineScope {
             val codeDeferred = async(Dispatchers.IO) { waitForAuthorizationCode(callbackServers) }
-            runCatching {
+            runCatchingCancellable {
                 verifyCallbackListenerReachable(port)
             }.onFailure { error ->
                 codeDeferred.cancel()
@@ -1098,7 +1135,7 @@ class GfnAuthRepository(
     private data class ClientTokenResponse(val token: String, val expiresAt: Long)
 
     private suspend fun ensureClientTokenBestEffort(tokens: AuthTokens): AuthTokens =
-        runCatching { ensureClientToken(tokens) }.getOrElse { tokens }
+        runCatchingCancellable { ensureClientToken(tokens) }.getOrElse { tokens }
 
     private suspend fun ensureClientToken(tokens: AuthTokens): AuthTokens {
         val hasUsableClientToken =
@@ -1399,7 +1436,7 @@ class GfnAuthRepository(
         fallbackUser: AuthUser? = null,
         requireVerifiedIdentity: Boolean = false,
     ): AuthSession {
-        val userInfoResult = runCatching { fetchUserInfo(tokens.accessToken) }
+        val userInfoResult = runCatchingCancellable { fetchUserInfo(tokens.accessToken) }
         if (requireVerifiedIdentity && userInfoResult.isFailure) {
             throw IllegalArgumentException(
                 "NVIDIA did not accept the pasted access token.",
@@ -1500,39 +1537,55 @@ class GfnAuthRepository(
     }
 
     private suspend fun waitForAuthorizationCode(callbackServers: OAuthCallbackServers): String = withContext(Dispatchers.IO) {
-        callbackServers.use {
-            val deadline = System.currentTimeMillis() + OAUTH_CALLBACK_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline) {
-                externalOAuthRedirects.tryReceive().getOrNull()?.let { params ->
-                    authorizationCodeFromParams(params)?.let { code -> return@withContext code }
-                }
-                for (server in callbackServers.sockets) {
-                    val remainingMs = deadline - System.currentTimeMillis()
-                    if (remainingMs <= 0L) break
-                    server.soTimeout = minOf(500, remainingMs.coerceAtLeast(1)).toInt()
-                    val socket = try {
-                        server.accept()
-                    } catch (_: SocketTimeoutException) {
-                        null
-                    } catch (error: SocketException) {
-                        if (server.isClosed) null else throw error
-                    } ?: continue
-                    socket.use { callbackSocket ->
-                        val params = runCatching { readCallbackQueryParams(callbackSocket) }.getOrDefault(emptyMap())
-                        params["error"]?.takeIf { it.isNotBlank() }?.let { error ->
-                            writeCallbackResponse(callbackSocket, "Login failed or was cancelled.")
-                            throw IllegalStateException(error)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { callbackServers.close() }
+            }
+        }
+        try {
+            callbackServers.use {
+                val deadline = System.currentTimeMillis() + OAUTH_CALLBACK_TIMEOUT_MS
+                while (System.currentTimeMillis() < deadline) {
+                    currentCoroutineContext().ensureActive()
+                    externalOAuthRedirects.tryReceive().getOrNull()?.let { params ->
+                        authorizationCodeFromParams(params)?.let { code -> return@withContext code }
+                    }
+                    for (server in callbackServers.sockets) {
+                        currentCoroutineContext().ensureActive()
+                        val remainingMs = deadline - System.currentTimeMillis()
+                        if (remainingMs <= 0L) break
+                        server.soTimeout = minOf(500, remainingMs.coerceAtLeast(1)).toInt()
+                        val socket = try {
+                            server.accept()
+                        } catch (_: SocketTimeoutException) {
+                            null
+                        } catch (error: SocketException) {
+                            if (server.isClosed) {
+                                currentCoroutineContext().ensureActive()
+                                null
+                            } else {
+                                throw error
+                            }
+                        } ?: continue
+                        socket.use { callbackSocket ->
+                            val params = runCatching { readCallbackQueryParams(callbackSocket) }.getOrDefault(emptyMap())
+                            params["error"]?.takeIf { it.isNotBlank() }?.let { error ->
+                                writeCallbackResponse(callbackSocket, "Login failed or was cancelled.")
+                                throw IllegalStateException(error)
+                            }
+                            val code = authorizationCodeFromParams(params)
+                            if (code != null) {
+                                writeCallbackResponse(callbackSocket, "Login complete. Return to NanaPlay.")
+                                return@withContext code
+                            }
+                            writeCallbackResponse(callbackSocket, "Waiting for NVIDIA to finish sign-in.")
                         }
-                        val code = authorizationCodeFromParams(params)
-                        if (code != null) {
-                            writeCallbackResponse(callbackSocket, "Login complete. Return to NanaPlay.")
-                            return@withContext code
-                        }
-                        writeCallbackResponse(callbackSocket, "Waiting for NVIDIA to finish sign-in.")
                     }
                 }
+                throw IllegalStateException("Timed out waiting for OAuth callback")
             }
-            throw IllegalStateException("Timed out waiting for OAuth callback")
+        } finally {
+            cancelHandle.dispose()
         }
     }
 
@@ -1709,7 +1762,7 @@ class GfnCatalogRepository(
         includeSupplementalPublicVariants: Boolean = true,
     ): List<GameInfo> {
         val vpcId = getVpcId(token, providerStreamingBaseUrl)
-        val panels = runCatching { fetchPanels(token, listOf("LIBRARY"), vpcId, withLibraryTime = true) }
+        val panels = runCatchingCancellable { fetchPanels(token, listOf("LIBRARY"), vpcId, withLibraryTime = true) }
             .getOrElse { fetchPanels(token, listOf("LIBRARY"), vpcId, withLibraryTime = false) }
         val games = enrichGamesWithMetadata(token, vpcId, flattenPanels(panels))
         return if (includeSupplementalPublicVariants) mergePublicGameVariants(games, fetchPublicGames()) else games
@@ -1841,7 +1894,7 @@ class GfnCatalogRepository(
                 ?.value
                 ?.let { return@withLock it }
 
-            val resolved = runCatching {
+            val resolved = runCatchingCancellable {
                 val request = Request.Builder()
                     .url("${base}v2/serverInfo")
                     .headers(
@@ -2748,12 +2801,17 @@ class GfnSessionRepository(
             }
         }
         val sessionBase = if (useProviderBaseForSessionOps) providerBase else "https://$effectiveServerIp"
+        val sessionHttp = if (isZoneHostname(Uri.parse(sessionBase).host.orEmpty())) {
+            sessionProxyHttpClient(settings, http)
+        } else {
+            http
+        }
         val validationUrl = "$sessionBase/v2/session/${active.sessionId}"
         val validationRequest = Request.Builder()
             .url(validationUrl)
             .headers(cloudMatchHeaders(token, clientId, deviceId, includeOrigin = false, appLaunchMode = appLaunchMode, isAndroidTv = isAndroidTv))
             .build()
-        val (validationCode, validationText) = http.awaitText(validationRequest)
+        val (validationCode, validationText) = sessionHttp.awaitText(validationRequest)
         recordDiagnosticResponse("session.claim.validation", validationRequest, validationCode, validationText)
         val validation = runCatching { OpenNowJson.parseToJsonElement(validationText).jsonObject }.getOrNull()
         val validationRequestStatus = validation?.obj("requestStatus")
@@ -2792,7 +2850,7 @@ class GfnSessionRepository(
                 )
                 .put(claimBody.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            val (claimCode, claimText) = http.awaitText(claimRequest)
+            val (claimCode, claimText) = sessionHttp.awaitText(claimRequest)
             recordDiagnosticResponse("session.claim.put", claimRequest, claimCode, claimText)
             val claimPayload = runCatching { OpenNowJson.parseToJsonElement(claimText).jsonObject }.getOrNull()
             val claimRequestStatus = claimPayload?.obj("requestStatus")
@@ -2815,7 +2873,7 @@ class GfnSessionRepository(
                 .url(validationUrl)
                 .headers(cloudMatchHeaders(token, clientId, deviceId, includeOrigin = false, appLaunchMode = appLaunchMode, isAndroidTv = isAndroidTv))
                 .build()
-            val (code, text) = http.awaitText(poll)
+            val (code, text) = sessionHttp.awaitText(poll)
             recordDiagnosticResponse("session.claim.poll", poll, code, text)
             if (code == 401 || code == 403) {
                 throw CloudMatchHttpException(code, "Claim session polling unauthorized or forbidden (HTTP $code).")
@@ -3312,7 +3370,7 @@ suspend fun fetchDynamicRegions(
     streamingBaseUrl: String,
 ): Pair<List<StreamRegion>, String?> {
     val base = normalizeStreamingServiceUrl(streamingBaseUrl) ?: return emptyList<StreamRegion>() to null
-    return runCatching {
+    return runCatchingCancellable {
         val request = Request.Builder()
             .url("${base}v2/serverInfo")
             .headers(
@@ -3322,7 +3380,7 @@ suspend fun fetchDynamicRegions(
             )
             .build()
         val (code, text) = http.awaitText(request)
-        if (code !in 200..299) return@runCatching emptyList<StreamRegion>() to null
+        if (code !in 200..299) return@runCatchingCancellable emptyList<StreamRegion>() to null
         val data = OpenNowJson.parseToJsonElement(text).jsonObject
         val vpcId = data.obj("requestStatus")?.string("serverId")
         val regions = data.arr("metaData")?.mapNotNull {

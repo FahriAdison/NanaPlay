@@ -1,9 +1,27 @@
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationScope
+import com.opencloudgaming.buildlogic.WebRtcAudioGuardFactory
+import com.opencloudgaming.buildlogic.WebRtcTextureDeliveryFactory
 import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(
+        WebRtcAudioGuardFactory::class.java,
+        InstrumentationScope.ALL,
+    ) {}
+    variant.instrumentation.transformClassesWith(
+        WebRtcTextureDeliveryFactory::class.java,
+        InstrumentationScope.ALL,
+    ) {}
+    variant.instrumentation.setAsmFramesComputationMode(
+        FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS,
+    )
 }
 
 val localProperties = Properties().apply {

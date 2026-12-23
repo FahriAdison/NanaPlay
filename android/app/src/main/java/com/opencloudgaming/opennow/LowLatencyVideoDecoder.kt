@@ -1,19 +1,14 @@
 package com.opencloudgaming.opennow
 
-import android.media.MediaCrypto
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
-import android.view.Surface
 import org.webrtc.EncodedImage
+import org.webrtc.OpenNowMediaCodecTuning
 import org.webrtc.VideoCodecStatus
 import org.webrtc.VideoDecoder
 import org.webrtc.VideoFrame
 import java.lang.reflect.Field
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.util.Locale
 
 private const val ALLWINNER_HEVC_DECODER = "OMX.allwinner.video.decoder.hevc"
@@ -125,22 +120,52 @@ class LowLatencyVideoDecoder(
                 return
             }
 
-            val factoryInterface = factoryField.type
-            val proxyFactory = Proxy.newProxyInstance(
-                factoryInterface.classLoader,
-                arrayOf(factoryInterface),
-                MediaCodecWrapperFactoryHandler(
-                    delegateFactory = originalFactory,
-                    requestedFps = requestedFps,
-                    lowLatencyEnabled = lowLatencyEnabled,
-                    onConfigureFormat = { format ->
+            val wrappedFactory = OpenNowMediaCodecTuning.wrapFactory(
+                originalFactory,
+                object : OpenNowMediaCodecTuning.Tuning {
+                    override fun selectCodecName(originalName: String): String {
+                        val selected = if (lowLatencyEnabled && originalName.isNotEmpty()) {
+                            getLowLatencyCodecNameIfApplicable(originalName)
+                        } else {
+                            originalName
+                        }
+                        NativeInputDiagnostics.add("LowLatencyVideoDecoder: createByCodecName codecName=$selected")
+                        return selected
+                    }
+
+                    override fun configure(codecName: String, format: MediaFormat) {
                         if (allwinnerHevc) {
                             allwinnerOutputIsPadded = false
                             allwinnerConfiguredFor720p = format.intOrNull(MediaFormat.KEY_WIDTH) == HD_WIDTH &&
                                 format.intOrNull(MediaFormat.KEY_HEIGHT) == HD_HEIGHT
                         }
-                    },
-                    onOutputFormat = { format ->
+                        NativeInputDiagnostics.add(
+                            "MediaCodecVideoDecoder: configure codec=$codecName requestedFps=$requestedFps " +
+                                "lowLatency=$lowLatencyEnabled before=$format",
+                        )
+                        applyDecoderPerformanceFormat(format, requestedFps, lowLatencyEnabled)
+                        if (lowLatencyEnabled) applyLowLatencyFormat(format, codecName, requestedFps)
+                        NativeInputDiagnostics.add("MediaCodecVideoDecoder: configured format=$format")
+                    }
+
+                    override fun started(codecName: String, parameters: OpenNowMediaCodecTuning.ParameterSetter) {
+                        if (lowLatencyEnabled) {
+                            NativeInputDiagnostics.add("LowLatencyVideoDecoder: started codec=$codecName")
+                            applyLowLatencyParameters(parameters, codecName)
+                        }
+                    }
+
+                    override fun initializationFailed(codecName: String, phase: String, error: RuntimeException) {
+                        Log.w(TAG, "LowLatencyVideoDecoder: $phase failed for codec=$codecName: ${error.message}")
+                        NativeInputDiagnostics.add("LowLatencyVideoDecoder: $phase failed codec=$codecName error=${error.message}")
+                    }
+
+                    override fun initializationCleanupFailed(codecName: String, error: RuntimeException) {
+                        Log.w(TAG, "LowLatencyVideoDecoder: cleanup failed for codec=$codecName: ${error.message}")
+                        NativeInputDiagnostics.add("LowLatencyVideoDecoder: cleanup failed codec=$codecName error=${error.message}")
+                    }
+
+                    override fun outputFormat(codecName: String, format: MediaFormat) {
                         if (allwinnerHevc) {
                             // Allwinner HEVC reports the 736px aligned slice as the visible 720p image.
                             allwinnerOutputIsPadded = allwinnerConfiguredFor720p && allwinnerHevcNeeds720pCrop(
@@ -153,14 +178,14 @@ class LowLatencyVideoDecoder(
                                 cropBottom = format.intOrNull("crop-bottom"),
                             )
                         }
-                    },
-                )
+                    }
+                },
             )
-            factoryField.set(delegate, proxyFactory)
+            factoryField.set(delegate, wrappedFactory)
             // Only mark patched after the patch actually landed, so a
             // transient reflection failure can be retried on the next init.
             patched = true
-            val msg = "Successfully patched MediaCodecWrapperFactory on ${delegate.javaClass.name}"
+            val msg = "Successfully installed typed MediaCodec wrapper on ${delegate.javaClass.name}"
             Log.i(TAG, msg)
             NativeInputDiagnostics.add("LowLatencyVideoDecoder: $msg")
         } catch (tr: Throwable) {
@@ -183,131 +208,6 @@ class LowLatencyVideoDecoder(
             current = current.superclass
         }
         return null
-    }
-
-    private class MediaCodecWrapperFactoryHandler(
-        private val delegateFactory: Any,
-        private val requestedFps: Int,
-        private val lowLatencyEnabled: Boolean,
-        private val onConfigureFormat: (MediaFormat) -> Unit,
-        private val onOutputFormat: (MediaFormat) -> Unit,
-    ) : InvocationHandler {
-        override fun invoke(proxy: Any?, method: Method, args: Array<out Any>?): Any? {
-            val originalCodecName = if ("createByCodecName" == method.name && args != null && args.isNotEmpty() && args[0] is String) {
-                args[0] as String
-            } else {
-                ""
-            }
-
-            val modifiedCodecName = if (lowLatencyEnabled && originalCodecName.isNotEmpty()) {
-                getLowLatencyCodecNameIfApplicable(originalCodecName)
-            } else {
-                originalCodecName
-            }
-
-            val finalArgs = if (modifiedCodecName != originalCodecName && args != null) {
-                Array<Any>(args.size) { i ->
-                    if (i == 0) modifiedCodecName else args[i]
-                }
-            } else {
-                args
-            }
-
-            val result = invokeDelegate(delegateFactory, method, finalArgs)
-            if ("createByCodecName" != method.name || result == null) {
-                return result
-            }
-
-            val codecName = modifiedCodecName
-            NativeInputDiagnostics.add("LowLatencyVideoDecoder: createByCodecName called for codecName=$codecName")
-
-            var codecWrapperInterface: Class<*>? = if (result.javaClass.interfaces.isNotEmpty()) {
-                result.javaClass.interfaces[0]
-            } else {
-                null
-            }
-
-            if (codecWrapperInterface == null || "org.webrtc.MediaCodecWrapper" != codecWrapperInterface.name) {
-                codecWrapperInterface = findInterface(result.javaClass, "org.webrtc.MediaCodecWrapper")
-            }
-
-            if (codecWrapperInterface == null) {
-                NativeInputDiagnostics.add("LowLatencyVideoDecoder: MediaCodecWrapper interface not found on ${result.javaClass.name}")
-                return result
-            }
-
-            NativeInputDiagnostics.add("LowLatencyVideoDecoder: Successfully wrapping MediaCodecWrapper of class ${result.javaClass.name}")
-            // Pre-resolve the two intercepted methods so the per-frame hot path
-            // can match by identity instead of by name on every call. If
-            // resolution fails (unexpected interface shape), the handler falls
-            // back to name matching — tuning keeps working either way.
-            val configureMethod = runCatching {
-                codecWrapperInterface.getMethod(
-                    "configure",
-                    MediaFormat::class.java,
-                    Surface::class.java,
-                    MediaCrypto::class.java,
-                    Int::class.javaPrimitiveType,
-                )
-            }.getOrNull()
-            val startMethod = runCatching {
-                codecWrapperInterface.getMethod("start")
-            }.getOrNull()
-            return Proxy.newProxyInstance(
-                codecWrapperInterface.classLoader,
-                arrayOf(codecWrapperInterface),
-                MediaCodecWrapperHandler(
-                    delegateCodec = result,
-                    codecName = codecName,
-                    requestedFps = requestedFps,
-                    lowLatencyEnabled = lowLatencyEnabled,
-                    configureMethod = configureMethod,
-                    startMethod = startMethod,
-                    onConfigureFormat = onConfigureFormat,
-                    onOutputFormat = onOutputFormat,
-                )
-            )
-        }
-    }
-
-    private class MediaCodecWrapperHandler(
-        private val delegateCodec: Any,
-        private val codecName: String,
-        private val requestedFps: Int,
-        private val lowLatencyEnabled: Boolean,
-        private val configureMethod: Method?,
-        private val startMethod: Method?,
-        private val onConfigureFormat: (MediaFormat) -> Unit,
-        private val onOutputFormat: (MediaFormat) -> Unit,
-    ) : InvocationHandler {
-        override fun invoke(proxy: Any?, method: Method, args: Array<out Any>?): Any? {
-            // Only configure/start/getOutputFormat are intercepted; everything else is forwarded.
-            if (isTargetMethod(method, configureMethod, "configure") &&
-                args != null && args.isNotEmpty() && args[0] is MediaFormat
-            ) {
-                val format = args[0] as MediaFormat
-                onConfigureFormat(format)
-                NativeInputDiagnostics.add(
-                    "MediaCodecVideoDecoder: configure codec=$codecName requestedFps=$requestedFps " +
-                        "lowLatency=$lowLatencyEnabled before=$format",
-                )
-                applyDecoderPerformanceFormat(format, requestedFps, lowLatencyEnabled)
-                if (lowLatencyEnabled) applyLowLatencyFormat(format, codecName, requestedFps)
-                NativeInputDiagnostics.add("MediaCodecVideoDecoder: configured format=$format")
-            }
-            val result = invokeDelegate(delegateCodec, method, args)
-            if (isTargetMethod(method, startMethod, "start") && lowLatencyEnabled) {
-                NativeInputDiagnostics.add("LowLatencyVideoDecoder: Intercepted start() for codec=$codecName")
-                applyLowLatencyParameters(delegateCodec, codecName)
-            }
-            if (method.name == "getOutputFormat" && result is MediaFormat) {
-                onOutputFormat(result)
-            }
-            return result
-        }
-
-        private fun isTargetMethod(method: Method, resolved: Method?, name: String): Boolean =
-            if (resolved != null) method == resolved else method.name == name
     }
 
     companion object {
@@ -340,38 +240,6 @@ class LowLatencyVideoDecoder(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && exactTargetFps != null && !lowLatencyEnabled) {
                 putInt(format, MediaFormat.KEY_PRIORITY, 0)
                 putInt(format, MediaFormat.KEY_OPERATING_RATE, exactTargetFps)
-            }
-        }
-
-        private fun findInterface(clazz: Class<*>?, interfaceName: String): Class<*>? {
-            var current = clazz
-            while (current != null) {
-                for (item in current.interfaces) {
-                    if (interfaceName == item.name) {
-                        return item
-                    }
-                }
-                current = current.superclass
-            }
-            return null
-        }
-
-        private fun invokeDelegate(target: Any, method: Method, args: Array<out Any>?): Any? {
-            return try {
-                method.isAccessible = true
-                if (args == null) {
-                    method.invoke(target)
-                } else {
-                    method.invoke(target, *args)
-                }
-            } catch (ex: InvocationTargetException) {
-                throw ex.cause ?: ex
-            } catch (ex: SecurityException) {
-                if (args == null) {
-                    method.invoke(target)
-                } else {
-                    method.invoke(target, *args)
-                }
             }
         }
 
@@ -483,12 +351,11 @@ class LowLatencyVideoDecoder(
             }
         }
 
-        private fun applyLowLatencyParameters(delegateCodec: Any, codecName: String) {
+        private fun applyLowLatencyParameters(
+            parameters: OpenNowMediaCodecTuning.ParameterSetter,
+            codecName: String,
+        ) {
             try {
-                val field = findMediaCodecField(delegateCodec.javaClass) ?: return
-                field.isAccessible = true
-                val mediaCodec = field.get(delegateCodec) as? android.media.MediaCodec ?: return
-
                 val bundle = android.os.Bundle()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     bundle.putInt(android.media.MediaCodec.PARAMETER_KEY_LOW_LATENCY, 1)
@@ -509,26 +376,13 @@ class LowLatencyVideoDecoder(
                     bundle.putInt("vendor.mtk.ext.dec.lowlatency.enable", 1)
                 }
 
-                mediaCodec.setParameters(bundle)
+                parameters.setParameters(bundle)
                 Log.i(TAG, "LowLatencyVideoDecoder: Successfully set MediaCodec parameters: $bundle")
                 NativeInputDiagnostics.add("LowLatencyVideoDecoder: Successfully set MediaCodec parameters: $bundle")
             } catch (tr: Throwable) {
                 Log.w(TAG, "Failed to apply dynamic MediaCodec parameters", tr)
                 NativeInputDiagnostics.add("LowLatencyVideoDecoder: Failed to apply dynamic MediaCodec parameters: ${tr.message}")
             }
-        }
-
-        private fun findMediaCodecField(clazz: Class<*>?): Field? {
-            var current = clazz
-            while (current != null) {
-                for (field in current.declaredFields) {
-                    if (field.type == android.media.MediaCodec::class.java) {
-                        return field
-                    }
-                }
-                current = current.superclass
-            }
-            return null
         }
     }
 }

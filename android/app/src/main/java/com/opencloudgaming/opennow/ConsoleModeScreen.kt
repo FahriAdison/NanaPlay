@@ -343,8 +343,15 @@ internal fun ConsoleModeScreen(
                             .fillMaxSize()
                             .background(Color.Black.copy(alpha = 0.35f)),
                     )
+                    val bgFullRequest = remember(bgUrl) {
+                        ImageRequest.Builder(context)
+                            .data(bgUrl)
+                            .size(1280, 720)
+                            .scale(Scale.FIT)
+                            .build()
+                    }
                     AsyncImage(
-                        model = bgUrl,
+                        model = bgFullRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
@@ -426,7 +433,7 @@ internal fun ConsoleModeScreen(
                                 selectedIndex = 0
                             }
                         }
-                        itemsIndexed(genres) { _, genre ->
+                        itemsIndexed(genres, key = { _, genre -> genre }, contentType = { _, _ -> "genre_chip" }) { _, genre ->
                             ConsoleGenreChip(label = genre, selected = genreFilter == genre) {
                                 genreFilter = genre
                                 selectedIndex = 0

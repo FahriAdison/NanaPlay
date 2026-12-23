@@ -3380,7 +3380,7 @@ private fun LibraryRecentRail(
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                        UrlImage(gameHeroImageUrl(context, game), Modifier.fillMaxSize())
+                        UrlImage(gameHeroImageUrl(context, game), Modifier.fillMaxSize(), thumbnailSize = 960)
                         Box(
                             Modifier
                                 .matchParentSize()
@@ -4602,7 +4602,7 @@ private fun StoreComingNextCarousel(
                 shadowElevation = if (focused) 9.dp else 1.dp,
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    UrlImage(gameHeroImageUrl(context, featured), Modifier.fillMaxSize())
+                    UrlImage(gameHeroImageUrl(context, featured), Modifier.fillMaxSize(), thumbnailSize = 1080)
                     // Horizontal scrim carries the title block; the vertical one settles the art
                     // into the surface below so the hero reads as part of the page, not a sticker.
                     Box(
@@ -5426,7 +5426,7 @@ internal fun catalogCardImageUrl(game: GameInfo, tvProfile: Boolean): String? {
             ?.takeIf { it.isNotBlank() }
             ?.takeIf { !it.contains("img.nvidiagrid.net") || it.contains("/GAME_BOX_ART_") }
     } ?: return null
-    return if (tvProfile) optimizedNvidiaImageUrl(source, 272) else source
+    return optimizedNvidiaImageUrl(source, if (tvProfile) 272 else 400)
 }
 
 internal fun shouldOverlayCatalogCardTitle(tvProfile: Boolean): Boolean = tvProfile
@@ -5919,7 +5919,7 @@ private fun GameDetailsLandscapeContent(
                     onPlay(game)
                 },
         ) {
-            UrlImage(gameHeroImageUrl(context, game), Modifier.fillMaxSize())
+            UrlImage(gameHeroImageUrl(context, game), Modifier.fillMaxSize(), thumbnailSize = 960)
             GameImageTitleOverlay(
                 game = game,
                 compact = shortHeight,
@@ -6133,6 +6133,7 @@ private fun GameDetailsScrollableContent(
                     UrlImage(
                         gameHeroImageUrl(context, game),
                         Modifier.fillMaxSize(),
+                        thumbnailSize = 1080,
                     )
                     // Guarantees the title overlay stays legible over bright key art.
                     Box(
@@ -6539,14 +6540,17 @@ internal fun gameTvBannerImageUrl(context: Context, game: GameInfo?): String? {
     return optimizedNvidiaImageUrl(url, wideImageRequestWidth(context))
 }
 
-private fun optimizedNvidiaImageUrl(url: String, width: Int): String {
+internal fun nvidiaImageFormatForSdk(sdkInt: Int = Build.VERSION.SDK_INT): String =
+    if (sdkInt < Build.VERSION_CODES.P) "jpg" else "webp"
+
+internal fun optimizedNvidiaImageUrl(url: String, width: Int, sdkInt: Int = Build.VERSION.SDK_INT): String {
     if (!url.contains("img.nvidiagrid.net")) return url
     val base = url
         .substringBefore(";f=")
         .substringBefore(";w=")
         .substringBefore(";h=")
         .substringBefore(";dpr=")
-    return "$base;f=webp;w=$width"
+    return "$base;f=${nvidiaImageFormatForSdk(sdkInt)};w=$width"
 }
 
 private fun wideImageRequestWidth(context: Context): Int {
@@ -6842,6 +6846,7 @@ private fun GameScreenshotGallery(game: GameInfo, compact: Boolean) {
                         url = optimizedNvidiaImageUrl(screenshot, requestWidth),
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit,
+                        thumbnailSize = requestWidth.coerceAtMost(960),
                     )
                 }
             }
@@ -7146,6 +7151,7 @@ private fun StoreLaunchSelector(
                                     .width(58.dp)
                                     .height(76.dp)
                                     .clip(RoundedCornerShape(12.dp)),
+                                thumbnailSize = 240,
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
@@ -7190,6 +7196,7 @@ private fun LaunchGameSummary(game: GameInfo, subtitle: String, modifier: Modifi
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp)),
+            thumbnailSize = 480,
         )
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(game.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -9302,6 +9309,7 @@ private fun ActiveSessionDecisionScreen(
                             .width(56.dp)
                             .height(74.dp)
                             .clip(RoundedCornerShape(10.dp)),
+                        thumbnailSize = 240,
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.dlg_cloud_session_active), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -16026,7 +16034,7 @@ private fun FilterMenu(
                         modifier = Modifier.fillMaxHeight(0.6f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(options) { option ->
+                        items(options, key = { it.id }, contentType = { "filter_option" }) { option ->
                             val isSelected = option.id in selectedIds
                             var rowFocused by remember { mutableStateOf(false) }
                             Row(

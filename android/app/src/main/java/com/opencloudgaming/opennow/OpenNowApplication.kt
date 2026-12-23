@@ -4,15 +4,26 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.memoryCacheMaxSizePercentWhileInBackground
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.Path.Companion.toOkioPath
 
-class OpenNowApplication : Application() {
-    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+class OpenNowApplication : Application(), SingletonImageLoader.Factory {
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var artworkImageLoader: ImageLoader? = null
     internal val httpClient by lazy(::defaultHttpClient)
     internal val authStore by lazy { AuthStore(this) }
     internal val authRepository by lazy { GfnAuthRepository(this, authStore, httpClient) }
@@ -36,9 +47,10 @@ class OpenNowApplication : Application() {
         NativeCrashReporter.install(this)
 
         startupScope.launch {
-            // SettingsStore construction does disk I/O (XML parse) plus a
-            // PackageManager IPC (isAndroidTvProfile) — keep it off the main thread.
+            // Warm up SettingsStore and AuthStore off the main thread (XML parse +
+            // Keystore/EncryptedSharedPreferences IPC + PackageManager check).
             val settings = SettingsStore(this@OpenNowApplication).settings.value
+            runCatching { authStore.state.value }
             if (isTelevisionDevice()) {
                 delay(TV_BACKGROUND_SERVICE_START_DELAY_MS)
             }
@@ -46,6 +58,34 @@ class OpenNowApplication : Application() {
                 initializeBackgroundServices(settings)
             }
         }
+    }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { httpClient }))
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, IMAGE_MEMORY_CACHE_FRACTION)
+                    .build()
+            }
+            .memoryCacheMaxSizePercentWhileInBackground(if (isTelevisionDevice()) 0.0 else 0.5)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve(IMAGE_DISK_CACHE_DIR).toOkioPath())
+                    .maxSizeBytes(IMAGE_DISK_CACHE_BYTES)
+                    .build()
+            }
+            .interceptorCoroutineContext(Dispatchers.IO.limitedParallelism(IMAGE_FETCH_PARALLELISM))
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(IMAGE_FETCH_PARALLELISM))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(IMAGE_DECODE_PARALLELISM))
+            .crossfade(false)
+            .build()
+            .also { artworkImageLoader = it }
+
+    internal fun releaseCachedArtworkForStream() {
+        artworkImageLoader?.memoryCache?.clear()
     }
 
     override fun onTerminate() {
@@ -64,5 +104,11 @@ class OpenNowApplication : Application() {
 
     private companion object {
         const val TV_BACKGROUND_SERVICE_START_DELAY_MS = 2_500L
+        // Tuned for 4 GB RAM phones: cap memory cache and bound fetch/decode pools.
+        const val IMAGE_MEMORY_CACHE_FRACTION = 0.20
+        const val IMAGE_DISK_CACHE_DIR = "image_cache"
+        const val IMAGE_DISK_CACHE_BYTES = 192L * 1024 * 1024
+        const val IMAGE_FETCH_PARALLELISM = 4
+        const val IMAGE_DECODE_PARALLELISM = 2
     }
 }

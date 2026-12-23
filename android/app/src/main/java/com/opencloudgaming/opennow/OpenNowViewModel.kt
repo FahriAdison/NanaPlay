@@ -369,6 +369,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         settingsRefreshJob = null
     }
 
+    private var codecProbeJob: Job? = null
     private var announcementsChecked = false
 
     init {
@@ -443,9 +444,6 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         if (appUpdater.state.value.updateChecksSupported) {
             startAndroidUpdateAutoChecks()
         }
-        // 1.0.34: fetch GitHub announcements once per process; non-blocking,
-        // failures silently skip so startup is never affected.
-        checkAnnouncements()
         initialize()
     }
 
@@ -534,34 +532,67 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             AppLaunchPage.Library -> AppPage.Library
         }
 
-    fun initialize() {
+    private fun primeCatalogFromCache() {
+        val session = state.value.authSession ?: initialAuthSession ?: return
+        val baseUrl = effectiveStreamingBaseUrl(session)
+        val initialSearch = state.value.catalogSearch
+        val initialSort = state.value.catalogSortId
+        val initialFilters = state.value.catalogFilterIds
         viewModelScope.launch {
-            val codecReport = withContext(Dispatchers.Default) {
-                CodecProbe.report(getApplication())
-            }
-            val recommendation = recommendedAndroidStreamProfile(getApplication(), codecReport)
-            deviceRecommendation = recommendation
-            val currentSettings = settingsStore.settings.value
-            val recommendedStream = recommendation.stream.withUserStreamOptionsFrom(currentSettings.stream)
-            if (
-                currentSettings.streamPreset == StreamPreset.Recommended &&
-                currentSettings.stream != recommendedStream
-            ) {
-                settingsStore.update { settings ->
-                    if (settings.streamPreset == StreamPreset.Recommended) {
-                        settings.copy(stream = recommendedStream)
-                    } else {
-                        settings
-                    }
-                }
-            }
-            _state.update {
-                it.copy(
-                    codecReport = codecReport,
-                    settings = settingsStore.settings.value,
-                    initializing = false,
+            val (cachedMain, cachedLibrary, cachedCatalog) = withContext(Dispatchers.IO) {
+                Triple(
+                    catalogCacheStore.loadMainGames(session.user.userId, baseUrl),
+                    catalogCacheStore.loadLibraryGames(session.user.userId, baseUrl),
+                    catalogCacheStore.loadCatalog(session.user.userId, baseUrl, initialSearch, initialSort, initialFilters),
                 )
             }
+            if (cachedMain == null && cachedLibrary == null && cachedCatalog == null) return@launch
+            _state.update { current ->
+                if (current.games.isNotEmpty() || current.libraryGames.isNotEmpty()) return@update current
+                current.copy(
+                    games = cachedMain ?: current.games,
+                    libraryGames = cachedLibrary ?: current.libraryGames,
+                    catalogResult = cachedCatalog ?: current.catalogResult,
+                )
+            }
+        }
+    }
+
+    fun initialize() {
+        // Release the UI immediately and warm up cached catalog + codec probe in parallel
+        // so cold launch (and Home Screen game shortcuts) never block on CodecProbe.
+        _state.update { it.copy(initializing = false) }
+        primeCatalogFromCache()
+        if (codecProbeJob == null) {
+            codecProbeJob = viewModelScope.launch {
+                val codecReport = withContext(Dispatchers.Default) {
+                    CodecProbe.report(getApplication())
+                }
+                val recommendation = recommendedAndroidStreamProfile(getApplication(), codecReport)
+                deviceRecommendation = recommendation
+                val currentSettings = settingsStore.settings.value
+                val recommendedStream = recommendation.stream.withUserStreamOptionsFrom(currentSettings.stream)
+                if (
+                    currentSettings.streamPreset == StreamPreset.Recommended &&
+                    currentSettings.stream != recommendedStream
+                ) {
+                    settingsStore.update { settings ->
+                        if (settings.streamPreset == StreamPreset.Recommended) {
+                            settings.copy(stream = recommendedStream)
+                        } else {
+                            settings
+                        }
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        codecReport = codecReport,
+                        settings = settingsStore.settings.value,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             val restoreResult = restoreAuthSession()
             val providers = runCatchingCancellable { authRepository.loginProviders() }.getOrDefault(listOf(defaultProvider()))
             val restored = restoreResult.getOrNull()
@@ -595,6 +626,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             if (effectiveSession != null) {
                 refreshAfterAuth(effectiveSession)
             }
+            // Defer non-critical announcements fetch until after initial auth/first paint.
+            checkAnnouncements()
         }
     }
 
@@ -2005,8 +2038,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 recordDebugEvent("launch", "Play request ignored without an auth session game=${game.title}")
                 return@launch
             }
-            // Wait for active subscription fetch to finish so we have accurate membership info to allow resolutions
+            // Wait for active subscription fetch and codec probe so resolutions/codec limits are accurate.
             activeSubscriptionJob?.join()
+            codecProbeJob?.join()
             val returnPage = state.value.page.takeUnless { it == AppPage.Stream } ?: state.value.streamReturnPage ?: AppPage.Home
             if (!skipPrintedWaste && streamingBaseUrlOverride == null && shouldUsePrintedWasteQueue(auth)) {
                 recordDebugEvent("queue", "Opening PrintedWaste selector game=${game.title}")
@@ -3189,6 +3223,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 "codec" to (state.value.activeStreamSettings?.codec?.name ?: ""),
             ),
         )
+        openNowApplication.releaseCachedArtworkForStream()
         _state.update { it.copy(streamStatus = "streaming", launchPhase = "") }
     }
 

@@ -735,6 +735,7 @@ class GfnSignalingClient(
     private val signalingHttp = signalingWebSocketHttpClient(http)
     private var webSocket: WebSocket? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val statsPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var heartbeatJob: Job? = null
     private var peerId = 0
     private var remotePeerId = 1
@@ -3960,6 +3961,7 @@ class NativeStreamClient(
     private var rendererSharpnessDrawer: StreamSharpnessGlDrawer? = null
     private var rendererSurfaceCallback: SurfaceHolder.Callback? = null
     @Volatile private var rendererSinkAttached = false
+    private val statsPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var heartbeatJob: Job? = null
     private var gamepadKeepaliveJob: Job? = null
     private var statsJob: Job? = null
@@ -5412,6 +5414,7 @@ class NativeStreamClient(
         disposeDataChannel(oldPartiallyReliableInput)
         disposeDataChannel(oldStatsChannel)
         disposeDataChannel(oldControlChannel)
+        statsPollInFlight.set(false)
         lastParsedGameFps = null
         partiallyReliableGamepadMask = 0
         hapticsAdvertised = null
@@ -6524,17 +6527,24 @@ class NativeStreamClient(
 
     private fun pollRuntimeStats() {
         val pc = peerConnection ?: return
+        if (!statsPollInFlight.compareAndSet(false, true)) return
         val generation = transportGeneration
         pc.getStats(RTCStatsCollectorCallback { report ->
             val snapshot = buildRuntimeStatsSnapshot(report.timestampUs / 1000.0, report.statsMap.values)
             scope.launch {
-                if (generation != transportGeneration) return@launch
-                if (handleCatastrophicFirstDecodedResolution(snapshot)) {
+                try {
+                    if (generation != transportGeneration) return@launch
+                    if (handleCatastrophicFirstDecodedResolution(snapshot)) {
+                        onStats(snapshot.stats)
+                        return@launch
+                    }
+                    handleMediaLiveness(snapshot)
                     onStats(snapshot.stats)
-                    return@launch
+                } finally {
+                    if (generation == transportGeneration) {
+                        statsPollInFlight.set(false)
+                    }
                 }
-                handleMediaLiveness(snapshot)
-                onStats(snapshot.stats)
             }
         })
     }
@@ -8971,8 +8981,12 @@ class InputEncoder {
 
 private fun timestampUs(): Long = SystemClock.elapsedRealtimeNanos() / 1000L
 
-internal fun shouldUseLowLatencyStreamAudio(androidTvProfile: Boolean, lowLatencyGameAudio: Boolean = true): Boolean =
-    lowLatencyGameAudio && !androidTvProfile
+internal fun shouldUseLowLatencyStreamAudio(
+    androidTvProfile: Boolean,
+    lowLatencyGameAudio: Boolean = true,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Boolean =
+    lowLatencyGameAudio && !androidTvProfile && sdkInt >= Build.VERSION_CODES.O
 
 internal fun streamAudioUsage(lowLatencyGameAudio: Boolean): Int =
     if (lowLatencyGameAudio) AudioAttributes.USAGE_GAME else AudioAttributes.USAGE_MEDIA

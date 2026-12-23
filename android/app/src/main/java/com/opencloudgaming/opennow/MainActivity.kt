@@ -530,6 +530,8 @@ class MainActivity : ComponentActivity() {
         streamSystemUiEnforcerJob = lifecycleScope.launch {
             while (streamSystemUiActive) {
                 delay(STREAM_SYSTEM_UI_ENFORCE_INTERVAL_MS)
+                val pointerLockEnabled = latestUiState?.settings?.stream?.externalMousePointerCapture == true
+                if (NativeStreamInputRouter.isStreamUiActive() || pointerLockEnabled) continue
                 val insets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     window.decorView.rootWindowInsets
                 } else {

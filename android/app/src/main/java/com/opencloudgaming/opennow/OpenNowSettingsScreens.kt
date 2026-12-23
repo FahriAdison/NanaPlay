@@ -256,7 +256,11 @@ internal fun SettingsScreen(
         viewModel.consumeSettingsRouteTarget(routeTarget)
     }
     BackHandler(enabled = selectedCategory != null) {
-        selectedCategory = null
+        if (selectedCategory == SettingsCategory.Stream && state.settingsReturnGame != null) {
+            viewModel.returnFromStreamSettingsToGameDialog()
+        } else {
+            selectedCategory = null
+        }
     }
     LaunchedEffect(selectedCategory, controllerNavigationEnabled) {
         val detailOpen = selectedCategory != null
@@ -327,7 +331,13 @@ internal fun SettingsScreen(
                             categories = categories,
                             detailFocusRequester = detailFocusRequester,
                             onSelectCategory = { selectedCategory = it },
-                            onBack = { selectedCategory = null },
+                            onBack = {
+                                if (selectedCategory == SettingsCategory.Stream && state.settingsReturnGame != null) {
+                                    viewModel.returnFromStreamSettingsToGameDialog()
+                                } else {
+                                    selectedCategory = null
+                                }
+                            },
                             showSessionProxyWarning = { showSessionProxyWarning = true },
                         )
                     }
@@ -369,7 +379,13 @@ internal fun SettingsScreen(
                                 categories = categories,
                                 detailFocusRequester = detailFocusRequester,
                                 onSelectCategory = { selectedCategory = it },
-                                onBack = { selectedCategory = null },
+                                onBack = {
+                                    if (selectedCategory == SettingsCategory.Stream && state.settingsReturnGame != null) {
+                                        viewModel.returnFromStreamSettingsToGameDialog()
+                                    } else {
+                                        selectedCategory = null
+                                    }
+                                },
                                 showSessionProxyWarning = { showSessionProxyWarning = true },
                             )
                         }

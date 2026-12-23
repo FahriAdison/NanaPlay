@@ -214,6 +214,12 @@ data class OpenNowUiState(
     val deviceLoginPrompt: DeviceLoginPrompt? = null,
     val pendingStoreChoiceGame: GameInfo? = null,
     val pendingPrintedWasteGame: GameInfo? = null,
+    val quickLaunchMode: Boolean = false,
+    val pendingOneSessionOverride: StreamSettings? = null,
+    val pendingQuickLaunchResolving: Boolean = false,
+    val settingsReturnGame: GameInfo? = null,
+    val settingsReturnQuickLaunch: Boolean = false,
+    val settingsReturnOneSessionOverride: StreamSettings? = null,
     val printedWasteQueue: Map<String, PrintedWasteZone> = emptyMap(),
     val printedWasteMapping: Map<String, PrintedWasteServerMappingEntry> = emptyMap(),
     val printedWastePings: Map<String, Long?> = emptyMap(),
@@ -370,6 +376,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private var codecProbeJob: Job? = null
+    private var authRestoreJob: Job? = null
+    private var openedFromShortcutColdStart = false
+    private var deferInitialCatalogRefresh = false
     private var announcementsChecked = false
 
     init {
@@ -592,7 +601,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
-        viewModelScope.launch {
+        authRestoreJob = viewModelScope.launch {
             val restoreResult = restoreAuthSession()
             val providers = runCatchingCancellable { authRepository.loginProviders() }.getOrDefault(listOf(defaultProvider()))
             val restored = restoreResult.getOrNull()
@@ -616,18 +625,20 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     savedAccounts = authStore.state.value.sessions.map { session -> session.toSavedAccount() },
                     initializing = false,
                     launchPhase = "",
-                    loadingGames = if (effectiveSession == null) false else it.loadingGames,
+                    loadingGames = if (effectiveSession == null || deferInitialCatalogRefresh) false else it.loadingGames,
                     games = if (effectiveSession == null) emptyList() else it.games,
                     libraryGames = if (effectiveSession == null) emptyList() else it.libraryGames,
                     catalogResult = if (effectiveSession == null) CatalogBrowseResult(emptyList()) else it.catalogResult,
                     error = restoreError ?: it.error,
                 )
             }
-            if (effectiveSession != null) {
+            if (effectiveSession != null && !deferInitialCatalogRefresh) {
                 refreshAfterAuth(effectiveSession)
             }
             // Defer non-critical announcements fetch until after initial auth/first paint.
-            checkAnnouncements()
+            if (!deferInitialCatalogRefresh) {
+                checkAnnouncements()
+            }
         }
     }
 
@@ -1014,8 +1025,90 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 page = AppPage.Settings,
                 selectedGame = null,
+                settingsReturnGame = null,
+                settingsReturnQuickLaunch = false,
+                settingsReturnOneSessionOverride = null,
                 settingsRouteTarget = SettingsRouteTarget.Stream,
             )
+        }
+    }
+
+    fun openStreamSettingsFromGameDialog() {
+        _state.update { current ->
+            val game = current.pendingPrintedWasteGame ?: return@update current
+            current.copy(
+                settingsReturnGame = game,
+                settingsReturnQuickLaunch = current.quickLaunchMode,
+                settingsReturnOneSessionOverride = current.pendingOneSessionOverride,
+                pendingPrintedWasteGame = null,
+                page = AppPage.Settings,
+                selectedGame = null,
+                settingsRouteTarget = SettingsRouteTarget.Stream,
+            )
+        }
+    }
+
+    fun returnFromStreamSettingsToGameDialog() {
+        val snapshot = state.value
+        val game = snapshot.settingsReturnGame ?: return
+        _state.update { current ->
+            current.copy(
+                page = AppPage.Home,
+                pendingPrintedWasteGame = game,
+                quickLaunchMode = current.settingsReturnQuickLaunch,
+                pendingOneSessionOverride = current.settingsReturnOneSessionOverride,
+                settingsReturnGame = null,
+                settingsReturnQuickLaunch = false,
+                settingsReturnOneSessionOverride = null,
+                settingsRouteTarget = null,
+            )
+        }
+    }
+
+    fun openCatalogFromQuickLaunch() {
+        val shouldRefresh = deferInitialCatalogRefresh
+        deferInitialCatalogRefresh = false
+        openedFromShortcutColdStart = false
+        _state.update {
+            it.copy(
+                pendingPrintedWasteGame = null,
+                quickLaunchMode = false,
+                pendingQuickLaunchResolving = false,
+                pendingOneSessionOverride = null,
+                printedWasteLoading = false,
+                printedWasteError = null,
+                page = defaultLaunchAppPage(it.settings),
+            )
+        }
+        val session = state.value.authSession
+        if (shouldRefresh && session != null) {
+            refreshAfterAuth(session)
+        }
+        checkAnnouncements()
+    }
+
+    fun selectPendingPrintedWasteVariant(variantId: String) {
+        _state.update { current ->
+            val game = current.pendingPrintedWasteGame ?: return@update current
+            current.copy(pendingPrintedWasteGame = game.withSelectedVariant(variantId))
+        }
+    }
+
+    fun updateGameStreamSettings(gameId: String, transform: (StreamSettings) -> StreamSettings) {
+        val snapshot = state.value
+        settingsStore.update { current ->
+            val base = current.perGameSettings[gameId] ?: current.stream
+            val updated = transform(base)
+                .withAndroidSettingsAvailability()
+                .withFpsAllowed(snapshot.subscriptionInfo, snapshot.authSession?.user?.membershipTier)
+                .withCodecColorCompatibility()
+            current.copy(perGameSettings = current.perGameSettings + (gameId to updated))
+        }
+    }
+
+    fun resetGameStreamSettings(gameId: String) {
+        settingsStore.update { current ->
+            current.copy(perGameSettings = current.perGameSettings - gameId)
         }
     }
 
@@ -1937,11 +2030,18 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** 1.0.124: pin a launcher shortcut that streams this game directly. */
-    fun addGameHomeShortcut(game: GameInfo) {
+    fun addGameHomeShortcut(game: GameInfo, quickLaunchMode: Boolean = true) {
         val app = getApplication<Application>()
         viewModelScope.launch {
-            GameHomeShortcuts.addHomeShortcut(app, game)
+            GameHomeShortcuts.addHomeShortcut(app, game, quickLaunchMode = quickLaunchMode)
         }
+    }
+
+    suspend fun saveCustomShortcutIcon(game: GameInfo, sourceUri: Uri): Boolean =
+        GameHomeShortcuts.saveCustomIcon(getApplication(), game.id, sourceUri)
+
+    fun removeCustomShortcutIcon(game: GameInfo) {
+        GameHomeShortcuts.removeCustomIcon(getApplication(), game.id)
     }
 
     fun updateFavorites(gameId: String) {
@@ -2044,6 +2144,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             val returnPage = state.value.page.takeUnless { it == AppPage.Stream } ?: state.value.streamReturnPage ?: AppPage.Home
             if (!skipPrintedWaste && streamingBaseUrlOverride == null && shouldUsePrintedWasteQueue(auth)) {
                 recordDebugEvent("queue", "Opening PrintedWaste selector game=${game.title}")
+                _state.update { it.copy(pendingOneSessionOverride = oneSessionSettingsOverride) }
                 showPrintedWasteSelector(game)
                 return@launch
             }
@@ -3024,10 +3125,14 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun launchWithPrintedWaste(zoneUrl: String?, pingMs: Long? = null) {
-        val game = state.value.pendingPrintedWasteGame ?: return
+        val snapshot = state.value
+        val game = snapshot.pendingPrintedWasteGame ?: return
+        val sessionOverride = snapshot.pendingOneSessionOverride
+        openedFromShortcutColdStart = false
+        deferInitialCatalogRefresh = false
         recordDebugEvent(
             "queue",
-            "PrintedWaste selection game=${game.title} zone=${hostForDebug(zoneUrl)} auto=${zoneUrl == null} pingMs=${pingMs ?: -1}",
+            "PrintedWaste selection game=${game.title} zone=${hostForDebug(zoneUrl)} auto=${zoneUrl == null} pingMs=${pingMs ?: -1} hasOverride=${sessionOverride != null}",
         )
         pollingGeneration++
         launchJob?.cancel()
@@ -3037,6 +3142,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         _state.update {
             it.copy(
                 pendingPrintedWasteGame = null,
+                quickLaunchMode = false,
+                pendingQuickLaunchResolving = false,
+                pendingOneSessionOverride = null,
                 printedWasteError = null,
                 printedWasteLoading = false,
             )
@@ -3047,6 +3155,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             skipPrintedWaste = true,
             skipStoreChoice = true,
             serverPingMs = pingMs,
+            oneSessionSettingsOverride = sessionOverride,
         )
     }
 
@@ -3113,14 +3222,23 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         return Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host)
     }
 
-    fun dismissPrintedWasteSelector() {
+    fun dismissPrintedWasteSelector(): Boolean {
+        val shouldMinimize = openedFromShortcutColdStart
+        openedFromShortcutColdStart = false
         _state.update {
             it.copy(
                 pendingPrintedWasteGame = null,
+                quickLaunchMode = false,
+                pendingQuickLaunchResolving = false,
+                pendingOneSessionOverride = null,
                 printedWasteLoading = false,
                 printedWasteError = null,
             )
         }
+        if (shouldMinimize && deferInitialCatalogRefresh) {
+            return true
+        }
+        return false
     }
 
     fun reportQueueAd(
@@ -3741,21 +3859,105 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
         val id = extractExternalLaunchId(intent)
         if (id.isNullOrBlank()) return
-        val allGames = state.value.games + state.value.libraryGames
-        val game = allGames.firstOrNull { game ->
-            game.id == id || game.uuid == id || game.launchAppId == id || game.variants.any { it.id == id }
-        } ?: GameInfo(
-            id = id,
-            uuid = id,
-            launchAppId = id.takeIf { it.all(Char::isDigit) },
-            title = intent.getStringExtra("title") ?: "Game $id",
-            selectedVariantIndex = 0,
-            variants = listOf(GameVariant(id = id, store = "Unknown")),
-        )
-        val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
-        val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
-        play(game, oneSessionSettingsOverride = oneSessionOverride)
+        val isShortcut = GameHomeShortcuts.isGameLaunchIntent(intent)
+        val wantsQuickLaunch = isShortcut && GameHomeShortcuts.isQuickLaunchIntent(intent)
+        if (wantsQuickLaunch) {
+            if (state.value.streamStatus in setOf("connecting", "streaming")) {
+                recordDebugEvent("launch", "Ignored shortcut quick launch while stream active id=$id")
+                return
+            }
+            val coldStart = state.value.games.isEmpty() && state.value.libraryGames.isEmpty()
+            openedFromShortcutColdStart = coldStart
+            if (coldStart) deferInitialCatalogRefresh = true
+            launchJob?.cancel()
+            launchJob = null
+            _state.update {
+                it.copy(
+                    quickLaunchMode = true,
+                    pendingQuickLaunchResolving = true,
+                    pendingStoreChoiceGame = null,
+                    error = null,
+                )
+            }
+            viewModelScope.launch {
+                val game = resolveGameForQuickLaunch(id, intent)
+                val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
+                val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
+                _state.update {
+                    it.copy(
+                        pendingPrintedWasteGame = game,
+                        pendingOneSessionOverride = oneSessionOverride,
+                        pendingQuickLaunchResolving = false,
+                    )
+                }
+                authRestoreJob?.join()
+                val auth = state.value.authSession
+                if (auth == null) {
+                    deferInitialCatalogRefresh = false
+                    openedFromShortcutColdStart = false
+                    _state.update {
+                        it.copy(
+                            pendingPrintedWasteGame = null,
+                            quickLaunchMode = false,
+                            pendingOneSessionOverride = null,
+                            pendingQuickLaunchResolving = false,
+                        )
+                    }
+                    return@launch
+                }
+                if (shouldUsePrintedWasteQueue(auth)) {
+                    loadPrintedWasteQueue(game)
+                } else {
+                    _state.update {
+                        it.copy(
+                            printedWasteLoading = false,
+                            printedWasteError = null,
+                        )
+                    }
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            val game = resolveGameForQuickLaunch(id, intent)
+            val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
+            val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
+            authRestoreJob?.join()
+            play(game, oneSessionSettingsOverride = oneSessionOverride)
+        }
     }
+
+    private suspend fun resolveGameForQuickLaunch(id: String, intent: Intent): GameInfo =
+        withContext(Dispatchers.IO) {
+            val inMemory = state.value.games + state.value.libraryGames + state.value.catalogResult.games
+            inMemory.firstOrNull { g ->
+                g.id == id || g.uuid == id || g.launchAppId == id || g.variants.any { it.id == id }
+            }?.let { return@withContext it }
+
+            GameHomeShortcuts.loadMetadata(getApplication(), id)?.toGameInfo()?.let { return@withContext it }
+
+            val session = state.value.authSession ?: initialAuthSession
+            if (session != null) {
+                val baseUrl = effectiveStreamingBaseUrl(session)
+                val cached = listOfNotNull(
+                    catalogCacheStore.loadMainGames(session.user.userId, baseUrl),
+                    catalogCacheStore.loadLibraryGames(session.user.userId, baseUrl),
+                    catalogCacheStore.loadCatalog(session.user.userId, baseUrl, "", "relevance", emptyList())?.games,
+                ).flatten()
+                cached.firstOrNull { g ->
+                    g.id == id || g.uuid == id || g.launchAppId == id || g.variants.any { it.id == id }
+                }?.let { return@withContext it }
+            }
+
+            GameInfo(
+                id = id,
+                uuid = intent.getStringExtra("uuid")?.takeIf { it.isNotBlank() } ?: id,
+                launchAppId = intent.getStringExtra("launchAppId")?.takeIf { it.isNumeric() } ?: id.takeIf { it.isNumeric() },
+                title = intent.getStringExtra("title")?.takeIf { it.isNotBlank() } ?: "Game $id",
+                selectedVariantIndex = 0,
+                variants = listOf(GameVariant(id = id, store = "Unknown")),
+            )
+        }
 
     private fun extractExternalLaunchId(intent: Intent): String? {
         val uri = intent.data

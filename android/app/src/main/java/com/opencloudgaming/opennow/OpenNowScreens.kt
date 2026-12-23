@@ -2355,7 +2355,15 @@ private fun MainShell(
                     exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 3 }) + scaleOut(targetScale = 0.96f),
                     modifier = Modifier.align(Alignment.Center),
                 ) {
-                    state.selectedGame?.let { game ->
+                    var shortcutDialogGame by remember { mutableStateOf<GameInfo?>(null) }
+                shortcutDialogGame?.let { shortcutGame ->
+                    ShortcutCustomizationDialog(
+                        game = shortcutGame,
+                        viewModel = viewModel,
+                        onDismiss = { shortcutDialogGame = null },
+                    )
+                }
+                state.selectedGame?.let { game ->
                         GameDetailsSheet(
                             game = game,
                             favorite = game.id in state.settings.favoriteGameIds,
@@ -2385,12 +2393,12 @@ private fun MainShell(
                             },
                             connectedTvName = state.localTvConnector.connectedTvName,
                             onPlayOnTv = viewModel::playOnLocalTv,
-                            onAddHomeShortcut = { state.selectedGame?.let(viewModel::addGameHomeShortcut) },
+                            onAddHomeShortcut = { state.selectedGame?.let { shortcutDialogGame = it } },
                             onDismiss = viewModel::clearSelectedGame,
                         )
                     }
                 }
-                state.pendingPrintedWasteGame?.let { game ->
+                state.pendingPrintedWasteGame?.takeIf { state.page != AppPage.Settings && state.page != AppPage.Stream }?.let { game ->
                     AnimatedLaunchOverlay(Modifier.align(Alignment.Center)) {
                         PrintedWasteSelector(state, game, viewModel)
                     }
@@ -6208,7 +6216,7 @@ private fun GameDetailsScrollableContent(
                     onClick = { onFavorite(game.id) },
                     size = 48.dp,
                 )
-                // 1.0.124: pin a launcher shortcut that streams this game directly.
+                // 1.0.124: pin/customize a launcher shortcut for this game.
                 ShortcutIconButton(onClick = onAddHomeShortcut, size = 48.dp)
                 LongPressPlayButton(
                     onClick = {
@@ -16083,7 +16091,16 @@ private fun PrintedWasteSelector(
     viewModel: OpenNowViewModel,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = viewModel::dismissPrintedWasteSelector)
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val dismissSelector = {
+        val shouldMinimize = viewModel.dismissPrintedWasteSelector()
+        if (shouldMinimize) {
+            activity?.moveTaskToBack(true)
+        }
+        Unit
+    }
+    BackHandler(onBack = dismissSelector)
     val zones = remember(state.printedWasteQueue, state.printedWasteMapping, state.printedWastePings) {
         state.printedWasteQueue
             .filter { (zoneId, _) -> isStandardPrintedWasteZone(zoneId) && state.printedWasteMapping[zoneId]?.nuked != true }
@@ -16109,8 +16126,16 @@ private fun PrintedWasteSelector(
     }
     var selectedZoneId by remember(game.id, sortedZones) { mutableStateOf<String?>(autoZone?.zoneId) }
     val selectedZone = sortedZones.firstOrNull { it.zoneId == selectedZoneId } ?: autoZone
-    val context = LocalContext.current
     val gameBannerUrl = remember(game) { gameTvBannerImageUrl(context, game) }
+    val isFreeTierRouting = remember(state.settings.hideServerSelector, state.authSession, state.subscriptionInfo, state.settings.stream.region) {
+        val auth = state.authSession
+        if (auth == null || state.settings.hideServerSelector) false
+        else if (!auth.provider.supportsRegionSelection()) false
+        else {
+            val tier = state.subscriptionInfo?.membershipTier ?: auth.user.membershipTier
+            tier.isBlank() || tier.equals("FREE", ignoreCase = true)
+        }
+    }
 
     BoxWithConstraints(
         Modifier
@@ -16120,6 +16145,7 @@ private fun PrintedWasteSelector(
             .clickable(enabled = false) {},
     ) {
         val phoneLandscape = isPhoneLandscape(maxWidth, maxHeight)
+        val maxCardHeight = if (phoneLandscape) maxHeight * 0.92f else maxHeight * 0.88f
         Box(
             Modifier.fillMaxSize(),
             contentAlignment = if (phoneLandscape) Alignment.CenterEnd else Alignment.Center,
@@ -16131,11 +16157,15 @@ private fun PrintedWasteSelector(
                             Modifier
                                 .padding(end = 12.dp)
                                 .fillMaxWidth(0.9f)
-                                .fillMaxHeight(0.9f)
+                                .widthIn(max = 760.dp)
+                                .wrapContentHeight()
+                                .heightIn(max = maxCardHeight)
                         } else {
                             Modifier
                                 .fillMaxWidth(0.94f)
-                                .fillMaxHeight(0.82f)
+                                .widthIn(max = 560.dp)
+                                .wrapContentHeight()
+                                .heightIn(max = maxCardHeight)
                         },
                     ),
                 colors = CardDefaults.cardColors(containerColor = Panel),
@@ -16143,66 +16173,120 @@ private fun PrintedWasteSelector(
             ) {
                 if (phoneLandscape) {
                     Row(
-                        Modifier.fillMaxSize().padding(14.dp),
+                        Modifier.fillMaxWidth().padding(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                     ) {
                         PrintedWasteGameSummary(
                             game = game,
-                            modifier = Modifier
-                                .width(190.dp)
-                                .fillMaxHeight(),
+                            subtitle = stringResource(
+                                if (isFreeTierRouting) R.string.queue_free_tier_routing
+                                else R.string.quick_launch_subtitle,
+                            ),
+                            modifier = Modifier.width(190.dp),
                         )
                         PrintedWasteOptionsColumn(
+                            game = game,
                             state = state,
                             zones = sortedZones,
                             selectedZoneId = selectedZoneId,
                             selectedZone = selectedZone,
                             autoZone = autoZone,
-                            showRecommendedCard = true,
+                            isFreeTierRouting = isFreeTierRouting,
+                            compactLandscape = true,
                             gameBannerUrl = gameBannerUrl,
                             onSelectZone = { selectedZoneId = it },
+                            onSelectVariant = viewModel::selectPendingPrintedWasteVariant,
                             onRetry = viewModel::refreshPrintedWasteQueues,
-                            onDismiss = viewModel::dismissPrintedWasteSelector,
+                            onDismiss = dismissSelector,
+                            onOpenCatalog = viewModel::openCatalogFromQuickLaunch,
                             onDefault = { viewModel.launchWithPrintedWaste(null) },
-                            onLaunch = { viewModel.launchWithPrintedWaste(selectedZone?.routingUrl, selectedZone?.pingMs) },
+                            onLaunch = {
+                                if (isFreeTierRouting) {
+                                    viewModel.launchWithPrintedWaste(selectedZone?.routingUrl, selectedZone?.pingMs)
+                                } else {
+                                    viewModel.launchWithPrintedWaste(null)
+                                }
+                            },
                             onLaunchRecommended = { viewModel.launchWithPrintedWaste(autoZone?.routingUrl, autoZone?.pingMs) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            onUpdateGlobalStream = viewModel::updateStreamSettings,
+                            onUpdateGameStream = { transform -> viewModel.updateGameStreamSettings(game.id, transform) },
+                            onResetGameStream = { viewModel.resetGameStreamSettings(game.id) },
+                            onOpenFullStreamSettings = viewModel::openStreamSettingsFromGameDialog,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             UrlImage(
-                                gameTvBannerImageUrl(context, game),
+                                game.imageUrl ?: gameTvBannerImageUrl(context, game),
                                 Modifier
-                                    .width(98.dp)
-                                    .aspectRatio(16f / 9f)
+                                    .width(56.dp)
+                                    .height(74.dp)
                                     .clip(RoundedCornerShape(12.dp)),
+                                thumbnailSize = 240,
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(game.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(stringResource(R.string.queue_free_tier_routing), color = TextMuted, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    stringResource(
+                                        if (isFreeTierRouting) R.string.queue_free_tier_routing
+                                        else R.string.quick_launch_subtitle,
+                                    ),
+                                    color = TextMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (state.quickLaunchMode) {
+                                TextButton(
+                                    onClick = viewModel::openCatalogFromQuickLaunch,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.quick_launch_open_catalog),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             }
                         }
                         PrintedWasteOptionsColumn(
+                            game = game,
                             state = state,
                             zones = sortedZones,
                             selectedZoneId = selectedZoneId,
                             selectedZone = selectedZone,
                             autoZone = autoZone,
-                            showRecommendedCard = true,
+                            isFreeTierRouting = isFreeTierRouting,
+                            compactLandscape = false,
                             gameBannerUrl = gameBannerUrl,
                             onSelectZone = { selectedZoneId = it },
+                            onSelectVariant = viewModel::selectPendingPrintedWasteVariant,
                             onRetry = viewModel::refreshPrintedWasteQueues,
-                            onDismiss = viewModel::dismissPrintedWasteSelector,
+                            onDismiss = dismissSelector,
+                            onOpenCatalog = viewModel::openCatalogFromQuickLaunch,
                             onDefault = { viewModel.launchWithPrintedWaste(null) },
-                            onLaunch = { viewModel.launchWithPrintedWaste(selectedZone?.routingUrl, selectedZone?.pingMs) },
+                            onLaunch = {
+                                if (isFreeTierRouting) {
+                                    viewModel.launchWithPrintedWaste(selectedZone?.routingUrl, selectedZone?.pingMs)
+                                } else {
+                                    viewModel.launchWithPrintedWaste(null)
+                                }
+                            },
                             onLaunchRecommended = { viewModel.launchWithPrintedWaste(autoZone?.routingUrl, autoZone?.pingMs) },
-                            modifier = Modifier.weight(1f),
+                            onUpdateGlobalStream = viewModel::updateStreamSettings,
+                            onUpdateGameStream = { transform -> viewModel.updateGameStreamSettings(game.id, transform) },
+                            onResetGameStream = { viewModel.resetGameStreamSettings(game.id) },
+                            onOpenFullStreamSettings = viewModel::openStreamSettingsFromGameDialog,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -16214,6 +16298,7 @@ private fun PrintedWasteSelector(
 @Composable
 private fun PrintedWasteGameSummary(
     game: GameInfo,
+    subtitle: String,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -16224,188 +16309,277 @@ private fun PrintedWasteGameSummary(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(16.dp)),
+            thumbnailSize = 480,
         )
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(game.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(stringResource(R.string.queue_free_tier_routing), color = TextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            Text(subtitle, color = TextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
 private fun PrintedWasteOptionsColumn(
+    game: GameInfo,
     state: OpenNowUiState,
     zones: List<PrintedWasteZoneOption>,
     selectedZoneId: String?,
     selectedZone: PrintedWasteZoneOption?,
     autoZone: PrintedWasteZoneOption?,
-    showRecommendedCard: Boolean,
+    isFreeTierRouting: Boolean,
+    compactLandscape: Boolean,
     gameBannerUrl: String?,
     onSelectZone: (String) -> Unit,
+    onSelectVariant: (String) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenCatalog: () -> Unit,
     onDefault: () -> Unit,
     onLaunch: () -> Unit,
     onLaunchRecommended: () -> Unit,
+    onUpdateGlobalStream: ((StreamSettings) -> StreamSettings) -> Unit,
+    onUpdateGameStream: ((StreamSettings) -> StreamSettings) -> Unit,
+    onResetGameStream: () -> Unit,
+    onOpenFullStreamSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val zoneListState = rememberLazyListState()
-    val zoneListFocusRequester = remember { FocusRequester() }
     val defaultFocusRequester = remember { FocusRequester() }
     val launchFocusRequester = remember { FocusRequester() }
     val heroLaunchFocusRequester = remember { FocusRequester() }
     val regionsHeaderFocusRequester = remember { FocusRequester() }
     var regionsExpanded by remember { mutableStateOf(false) }
-    var zoneListFocused by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    fun selectZoneAt(index: Int) {
-        val next = zones.getOrNull(index) ?: return
-        onSelectZone(next.zoneId)
-        scope.launch {
-            zoneListState.animateScrollToItem(index)
-        }
+    var listFocused by remember { mutableStateOf(false) }
+    val launchVariants = remember(game.variants) { launchableGameVariants(game.variants) }
+    val selectedVariant = remember(game.variants, game.selectedVariantIndex) {
+        game.variants.getOrNull(game.selectedVariantIndex) ?: launchVariants.firstOrNull()
     }
-    LaunchedEffect(state.printedWasteLoading, state.printedWasteError, zones.size) {
+    LaunchedEffect(state.printedWasteLoading, state.printedWasteError, zones.size, isFreeTierRouting) {
         delay(80)
-        if (!state.printedWasteLoading && state.printedWasteError == null && zones.isNotEmpty()) {
+        if (isFreeTierRouting && !state.printedWasteLoading && state.printedWasteError == null && zones.isNotEmpty()) {
             runCatching { heroLaunchFocusRequester.requestFocus() }
         } else {
-            runCatching { defaultFocusRequester.requestFocus() }
+            runCatching { launchFocusRequester.requestFocus() }
         }
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (state.printedWasteLoading) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.queue_checking_queues), color = TextMuted)
-                }
-            }
-        } else if (state.printedWasteError != null) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(state.printedWasteError, color = Color(0xffff9f9f))
-                    OutlinedButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-                }
-            }
-        } else {
-            if (showRecommendedCard) {
-                autoZone?.let {
-                    RecommendedRouteHeroCard(
-                        zoneOption = it,
-                        appLanguage = state.settings.appLanguage,
-                        backdropUrl = gameBannerUrl,
-                        onLaunch = onLaunchRecommended,
-                        launchFocusRequester = heroLaunchFocusRequester,
-                    )
-                }
-            }
-            var listFocused by remember { mutableStateOf(false) }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { regionsExpanded = !regionsExpanded }
-                    .focusRequester(regionsHeaderFocusRequester)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    stringResource(R.string.queue_other_regions),
-                    color = TextMuted,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${zones.size}",
-                    color = TextMuted,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Icon(
-                    imageVector = if (regionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = if (regionsExpanded) "Collapse" else "Expand",
-                    tint = TextMuted,
-                )
-            }
-            if (regionsExpanded) {
-            LazyColumn(
-                state = zoneListState,
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(zoneListFocusRequester)
-                    .onFocusChanged { listFocused = it.isFocused }
-                    .onPreviewKeyEvent { event ->
-                        if (isTvActivateKey(event)) {
-                            if (selectedZone != null) {
-                                onLaunch()
-                                true
-                            } else {
-                                false
-                            }
-                        } else if (event.type == KeyEventType.KeyDown) {
-                            val selectedIndex = zones.indexOfFirst { it.zoneId == selectedZoneId }.let { if (it >= 0) it else 0 }
-                            when (event.key) {
-                                Key.DirectionUp -> {
-                                    if (selectedIndex > 0) {
-                                        selectZoneAt(selectedIndex - 1)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                Key.DirectionDown -> {
-                                    if (selectedIndex < zones.lastIndex) {
-                                        selectZoneAt(selectedIndex + 1)
-                                        true
-                                    } else {
-                                        runCatching { heroLaunchFocusRequester.requestFocus() }.isSuccess
-                                    }
-                                }
-                                else -> false
-                            }
-                        } else {
-                            false
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Single LazyColumn with fill = false eliminates dead vertical space when collapsed
+        // while staying smoothly scrollable whenever regions or quick settings expand.
+        LazyColumn(
+            state = zoneListState,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .onFocusChanged { listFocused = it.isFocused },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.pendingQuickLaunchResolving) {
+                item(key = "resolving") {
+                    Box(Modifier.fillMaxWidth().heightIn(min = 100.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(stringResource(R.string.quick_launch_resolving), color = TextMuted)
                         }
                     }
-                    .focusable(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(zones, key = { it.zoneId }) { zoneOption ->
-                    val isCurrent = zoneOption.zoneId == selectedZoneId
-                    PrintedWasteZoneRow(
-                        zoneOption = zoneOption,
-                        appLanguage = state.settings.appLanguage,
-                        selected = isCurrent,
-                        focused = isCurrent && listFocused,
-                        listFocused = listFocused,
-                        onClick = { onSelectZone(zoneOption.zoneId) },
-                    )
+                }
+            } else if (isFreeTierRouting) {
+                if (state.printedWasteLoading) {
+                    item(key = "loading") {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 110.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                Text(stringResource(R.string.queue_checking_queues), color = TextMuted)
+                            }
+                        }
+                    }
+                } else if (state.printedWasteError != null) {
+                    item(key = "error") {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 110.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(state.printedWasteError, color = Color(0xffff9f9f))
+                                OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text(stringResource(R.string.action_retry))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    autoZone?.let { recommended ->
+                        item(key = "hero") {
+                            RecommendedRouteHeroCard(
+                                zoneOption = recommended,
+                                appLanguage = state.settings.appLanguage,
+                                backdropUrl = gameBannerUrl,
+                                onLaunch = onLaunchRecommended,
+                                launchFocusRequester = heroLaunchFocusRequester,
+                            )
+                        }
+                    }
+                }
+            } else {
+                item(key = "active-server") {
+                    val activeProvider = state.authSession?.provider ?: state.selectedProvider
+                    val regionLabel = if (activeProvider.supportsRegionSelection() && state.settings.stream.region.isNotBlank()) {
+                        state.regions.firstOrNull { it.url == state.settings.stream.region }?.name
+                            ?: state.settings.stream.region
+                    } else {
+                        stringResource(R.string.option_auto)
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = PanelAlt,
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.quick_launch_active_server),
+                                color = TextMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            Text(
+                                regionLabel,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
+
+            if (launchVariants.size > 1) {
+                item(key = "store-picker") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(R.string.quick_launch_store_label),
+                            color = TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            launchVariants.forEach { variant ->
+                                FilterChip(
+                                    selected = selectedVariant?.id == variant.id,
+                                    onClick = { onSelectVariant(variant.id) },
+                                    label = { Text(gameStoreDisplayName(variant.store), maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "quick-stream") {
+                QuickStreamSettingsCard(
+                    game = game,
+                    state = state,
+                    defaultExpanded = false,
+                    onUpdateGlobal = onUpdateGlobalStream,
+                    onUpdateGame = onUpdateGameStream,
+                    onResetGame = onResetGameStream,
+                    onOpenFullSettings = onOpenFullStreamSettings,
+                )
+            }
+
+            if (isFreeTierRouting && !state.printedWasteLoading && state.printedWasteError == null && zones.isNotEmpty()) {
+                item(key = "regions-header") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { regionsExpanded = !regionsExpanded }
+                            .focusRequester(regionsHeaderFocusRequester)
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.queue_other_regions),
+                            color = TextMuted,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${zones.size}",
+                            color = TextMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Icon(
+                            imageVector = if (regionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (regionsExpanded) "Collapse" else "Expand",
+                            tint = TextMuted,
+                        )
+                    }
+                }
+                if (regionsExpanded) {
+                    items(zones, key = { it.zoneId }, contentType = { "printed_waste_zone" }) { zoneOption ->
+                        val isCurrent = zoneOption.zoneId == selectedZoneId
+                        PrintedWasteZoneRow(
+                            zoneOption = zoneOption,
+                            appLanguage = state.settings.appLanguage,
+                            selected = isCurrent,
+                            focused = isCurrent && listFocused,
+                            listFocused = listFocused,
+                            onClick = { onSelectZone(zoneOption.zoneId) },
+                        )
+                    }
+                }
             }
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-            OutlinedButton(
-                onClick = onDefault,
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(defaultFocusRequester),
-            ) {
-                Text(stringResource(R.string.osd_default), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (compactLandscape && state.quickLaunchMode) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onOpenCatalog, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.quick_launch_open_catalog), maxLines = 1)
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.action_cancel), maxLines = 1)
+            }
+            if (isFreeTierRouting) {
+                OutlinedButton(
+                    onClick = onDefault,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .focusRequester(defaultFocusRequester),
+                ) {
+                    Text(stringResource(R.string.osd_default), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             Button(
                 onClick = onLaunch,
-                enabled = !state.printedWasteLoading && selectedZone != null,
+                enabled = !state.pendingQuickLaunchResolving && (!isFreeTierRouting || (!state.printedWasteLoading && selectedZone != null)),
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .focusRequester(launchFocusRequester)
-                    .focusProperties { up = if (regionsExpanded) zoneListFocusRequester else regionsHeaderFocusRequester },
+                    .focusProperties { if (isFreeTierRouting) up = regionsHeaderFocusRequester },
             ) {
-                Text(stringResource(R.string.osd_launch), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    stringResource(if (isFreeTierRouting) R.string.osd_launch else R.string.quick_launch_play_now),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -16552,16 +16726,15 @@ private fun PrintedWasteZoneRow(
             .fillMaxWidth()
             .focusProperties { canFocus = false }
             .clip(RoundedCornerShape(12.dp))
-            .border(
-                width = 2.dp,
-                color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
-                shape = RoundedCornerShape(12.dp)
-            )
             .clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
         color = if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else PanelAlt,
         tonalElevation = if (selected) 2.dp else 0.dp,
-        border = if (selected && listFocused) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        border = when {
+            focused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            selected && listFocused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            else -> null
+        },
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 520.dp

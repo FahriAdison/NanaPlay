@@ -19,9 +19,10 @@ internal fun DlssOverrideSettings(
     overrides: DlssOverrides,
     subscription: SubscriptionInfo?,
     signedIn: Boolean,
+    membershipTierFallback: String = "",
     onChange: ((DlssOverrides) -> DlssOverrides) -> Unit,
 ) {
-    val entitlements = subscription?.dlssOverrideEntitlements?.takeIf { signedIn && it.hasAnyOverride }
+    val entitlements = if (signedIn) subscription?.availableDlssOverrides(membershipTierFallback) else null
     if (entitlements == null) {
         val status = when {
             !signedIn -> R.string.settings_dlss_sign_in

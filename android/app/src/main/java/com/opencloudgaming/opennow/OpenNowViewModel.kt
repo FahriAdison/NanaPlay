@@ -1830,7 +1830,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     private fun dlssOverridesRequest(): JsonObject? {
         val snapshot = state.value
         if (snapshot.authSession == null) return null
-        return snapshot.settings.dlssOverrides.sessionRequest(snapshot.subscriptionInfo?.dlssOverrideEntitlements)
+        val entitlements = snapshot.subscriptionInfo?.availableDlssOverrides(
+            snapshot.authSession?.user?.membershipTier.orEmpty(),
+        )
+        return snapshot.settings.dlssOverrides.sessionRequest(entitlements)
     }
 
     fun refreshRegionPings() {
@@ -4925,7 +4928,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     private fun effectiveStreamingBaseUrl(sessionOverride: AuthSession? = null): String {
         val settings = state.value.settings
         val auth = sessionOverride ?: state.value.authSession
-        return settings.stream.region.trim().ifBlank { auth?.provider?.streamingServiceUrl ?: state.value.selectedProvider.streamingServiceUrl }
+        val provider = auth?.provider ?: state.value.selectedProvider
+        return streamingBaseForLaunch(provider, settings.stream.region)
     }
 
     private fun shouldUsePrintedWasteQueue(auth: AuthSession): Boolean {

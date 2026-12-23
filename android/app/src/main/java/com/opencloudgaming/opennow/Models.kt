@@ -989,6 +989,16 @@ private fun streamPresetTargetForAspect(preset: StreamPreset, aspectRatio: Strin
     }
 }
 
+internal fun LoginProvider.supportsRegionSelection(): Boolean =
+    code.equals("NVIDIA", ignoreCase = true)
+
+internal fun streamingBaseForLaunch(provider: LoginProvider, configuredRegion: String): String =
+    if (provider.supportsRegionSelection()) {
+        configuredRegion.trim().ifBlank { provider.streamingServiceUrl }
+    } else {
+        provider.streamingServiceUrl
+    }
+
 private fun ColorQuality.isChroma444(): Boolean =
     this == ColorQuality.EightBit444 || this == ColorQuality.TenBit444
 

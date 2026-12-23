@@ -63,7 +63,6 @@ internal class AndroidStreamRecorder(
         private const val VIDEO_QUEUE_CAPACITY = 4
         private const val AUDIO_QUEUE_CAPACITY = 64
         private const val AUDIO_INPUTS_PER_TICK = 8
-        private const val AUDIO_GAP_REANCHOR_THRESHOLD_NS = 50_000_000L
         private const val PENDING_SAMPLE_CAPACITY = 128
         private const val FINALIZE_TIMEOUT_NS = 15_000_000_000L
         /** Bound for stopAndAwaitFinished(): finalize (15s) + muxer stop + legacy copy. */
@@ -93,8 +92,8 @@ internal class AndroidStreamRecorder(
         val bytesPerFrame: Int
             get() = (bitsPerSample / 8).coerceAtLeast(1) * channels.coerceAtLeast(1)
 
-        val durationNs: Long
-            get() = (bytes.size / bytesPerFrame).toLong() * 1_000_000_000L / sampleRate.coerceAtLeast(1)
+        fun currentPtsNs(): Long =
+            firstPtsNs + RecordingAudioCadence.durationNs((offset / bytesPerFrame).toLong(), sampleRate)
     }
 
     private data class PendingSample(
@@ -112,8 +111,8 @@ internal class AndroidStreamRecorder(
     private val workerFinished = CountDownLatch(1)
     private val audioDroppedBlocks = AtomicLong(0L)
     private val videoDroppedFrames = AtomicLong(0L)
-    private val audioDiscontinuityAtNs = AtomicLong(-1L)
     private val reportedAudioQueueOverflow = AtomicBoolean(false)
+    private var audioCadence: RecordingAudioCadence? = null
     @Volatile private var acceptingInput = false
     @Volatile private var workerThread: Thread? = null
 
@@ -143,7 +142,7 @@ internal class AndroidStreamRecorder(
 
     private var videoInputPtsUs = 0L
     private var audioInputPtsUs = 0L
-    private var audioCadenceNextPtsNs: Long? = null
+    private var lastAudioEndPtsNs: Long? = null
     private var nextVideoFramePtsNs = 0L
     private var videoWrittenPtsUs = 0L
     private var audioWrittenPtsUs = 0L
@@ -255,23 +254,28 @@ internal class AndroidStreamRecorder(
                     rejectPacket = true
                 }
                 if (!rejectPacket) {
-                    if (numberOfChannels == 1 && !reportedMonoExpansion) {
-                        reportedMonoExpansion = true
-                        deferNotice("Duplicating mono PCM to stereo for AAC")
-                    }
-                    val queued = QueuedAudio(
-                        stereoCopy,
-                        bitsPerSample,
-                        sampleRate,
-                        DEFAULT_CHANNELS,
-                        ptsNs,
-                    )
-                    if (!audioQueue.offer(queued)) {
+                    val bytesPerFrame = (DEFAULT_BITS_PER_SAMPLE / 8) * DEFAULT_CHANNELS
+                    val frames = stereoCopy.size / bytesPerFrame
+                    val scheduledPtsNs = audioCadence?.presentationTimeNs(ptsNs, frames)
+                    if (scheduledPtsNs == null) {
+                        audioDroppedBlocks.incrementAndGet()
+                        rejectPacket = true
+                    } else {
+                        if (numberOfChannels == 1 && !reportedMonoExpansion) {
+                            reportedMonoExpansion = true
+                            deferNotice("Duplicating mono PCM to stereo for AAC")
+                        }
+                        val queued = QueuedAudio(
+                            stereoCopy,
+                            bitsPerSample,
+                            sampleRate,
+                            DEFAULT_CHANNELS,
+                            scheduledPtsNs,
+                        )
                         if (!audioQueue.offer(queued)) {
                             val dropped = audioQueue.poll()
                             if (dropped != null) {
                                 audioDroppedBlocks.incrementAndGet()
-                                audioDiscontinuityAtNs.set(dropped.firstPtsNs + dropped.durationNs)
                                 if (reportedAudioQueueOverflow.compareAndSet(false, true)) {
                                     deferNotice(
                                         "Audio input fell behind the encoder; dropping old PCM blocks to preserve sync",
@@ -280,7 +284,6 @@ internal class AndroidStreamRecorder(
                             }
                             if (!audioQueue.offer(queued)) {
                                 audioDroppedBlocks.incrementAndGet()
-                                audioDiscontinuityAtNs.set(queued.firstPtsNs + queued.durationNs)
                             }
                         }
                     }
@@ -300,6 +303,7 @@ internal class AndroidStreamRecorder(
         }
         if (!started.compareAndSet(false, true)) return false
         timelineOriginNs = SystemClock.elapsedRealtimeNanos()
+        audioCadence = RecordingAudioCadence(timelineOriginNs, DEFAULT_SAMPLE_RATE)
         synchronized(inputGate) { acceptingInput = true }
         report(StreamRecorderPhase.Starting, null)
         val thread = Thread(::runWorker, "NanaPlay-stream-recorder")
@@ -621,31 +625,16 @@ internal class AndroidStreamRecorder(
         val amount = min(remaining, alignedCapacity)
         if (amount <= 0) throw IOException("AAC encoder input buffer has no capacity")
         input.put(packet.bytes, packet.offset, amount)
-        // Derive normal cadence from PCM frame count; re-anchor only when a long arrival gap
-        // signals that old PCM blocks were dropped from an overloaded bounded queue.
-        val expectedPtsNs = audioCadenceNextPtsNs
-        val discontinuityAtNs = audioDiscontinuityAtNs.get()
-        val droppedAudioGap = if (discontinuityAtNs >= 0L && packet.firstPtsNs >= discontinuityAtNs) {
-            audioDiscontinuityAtNs.compareAndSet(discontinuityAtNs, -1L)
-        } else {
-            false
-        }
-        val chunkPtsNs = if (
-            droppedAudioGap || expectedPtsNs == null ||
-                packet.firstPtsNs - expectedPtsNs > AUDIO_GAP_REANCHOR_THRESHOLD_NS
-        ) {
-            packet.firstPtsNs
-        } else {
-            expectedPtsNs
-        }
+        // Timestamps are assigned before enqueueing by RecordingAudioCadence so evicting
+        // old PCM blocks naturally leaves a real gap without accumulating decoder burst drift.
+        val chunkPtsNs = packet.currentPtsNs()
         val ptsUs = normalizedInputPts(chunkPtsNs, audioInputPtsUs)
         audioInputPtsUs = ptsUs
         codec.queueInputBuffer(inputIndex, 0, amount, ptsUs, 0)
         packet.offset += amount
         val completeFrames = amount / frameSize
         if (completeFrames > 0) {
-            audioCadenceNextPtsNs =
-                chunkPtsNs + (completeFrames.toLong() * 1_000_000_000L) / packet.sampleRate
+            lastAudioEndPtsNs = chunkPtsNs + RecordingAudioCadence.durationNs(completeFrames.toLong(), packet.sampleRate)
         }
         return true
     }
@@ -654,7 +643,7 @@ internal class AndroidStreamRecorder(
         val codec = audioEncoder ?: return false
         val inputIndex = codec.dequeueInputBuffer(0)
         if (inputIndex < 0) return false
-        val eosPtsUs = audioCadenceNextPtsNs
+        val eosPtsUs = lastAudioEndPtsNs
             ?.let { normalizedInputPts(it, audioInputPtsUs) }
             ?: safeIncrement(audioInputPtsUs)
         audioInputPtsUs = eosPtsUs

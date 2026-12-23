@@ -1690,7 +1690,9 @@ private fun DeviceLoginControls(
                 if (opened) {
                     onUrlActionMessage("Opening sign-in URL")
                 } else {
+                if (!context.copySensitiveText("NanaPlay", launchUrl)) {
                     clipboardManager.setText(AnnotatedString(launchUrl))
+                }
                     onUrlActionMessage("URL copied")
                 }
             },

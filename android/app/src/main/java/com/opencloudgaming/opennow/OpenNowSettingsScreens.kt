@@ -712,45 +712,48 @@ private fun SettingsContent(
                         viewModel.updateStreamSettings { s -> s.copy(streamSharpeningAmount = it) }
                     }
                 }
-                val autoLabel = stringResource(R.string.option_auto)
-                val selectedRegion = state.regions.firstOrNull { it.url == settings.stream.region }
-                val selectedRegionPing = selectedRegion?.let { state.regionPings[it.url] }
-                val regionOptions = buildList {
-                    add(ChoiceMenuOption(value = "", label = autoLabel))
-                    state.regions.forEach { region ->
-                        add(
-                            ChoiceMenuOption(
-                                value = region.url,
-                                label = region.name,
-                                badge = state.regionPings[region.url]?.let { stringResource(R.string.network_test_ping, it) },
-                            ),
-                        )
+                val activeProvider = state.authSession?.provider ?: state.selectedProvider
+                if (activeProvider.supportsRegionSelection()) {
+                    val autoLabel = stringResource(R.string.option_auto)
+                    val selectedRegion = state.regions.firstOrNull { it.url == settings.stream.region }
+                    val selectedRegionPing = selectedRegion?.let { state.regionPings[it.url] }
+                    val regionOptions = buildList {
+                        add(ChoiceMenuOption(value = "", label = autoLabel))
+                        state.regions.forEach { region ->
+                            add(
+                                ChoiceMenuOption(
+                                    value = region.url,
+                                    label = region.name,
+                                    badge = state.regionPings[region.url]?.let { stringResource(R.string.network_test_ping, it) },
+                                ),
+                            )
+                        }
                     }
-                }
-                ChoiceMenuRow(
-                    label = stringResource(R.string.settings_region),
-                    options = regionOptions,
-                    selectedLabel = selectedRegion?.name ?: autoLabel,
-                    description = selectedRegionPing?.let { stringResource(R.string.network_test_ping, it) },
-                ) { url ->
-                    viewModel.updateStreamSettings { s -> s.copy(region = url) }
-                }
-                if (state.regions.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = viewModel::refreshRegionPings,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        enabled = !state.regionPingsLoading,
-                    ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                        Text(
-                            stringResource(
-                                if (state.regionPingsLoading) R.string.settings_region_ping_checking
-                                else R.string.settings_region_ping_refresh,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    ChoiceMenuRow(
+                        label = stringResource(R.string.settings_region),
+                        options = regionOptions,
+                        selectedLabel = selectedRegion?.name ?: autoLabel,
+                        description = selectedRegionPing?.let { stringResource(R.string.network_test_ping, it) },
+                    ) { url ->
+                        viewModel.updateStreamSettings { s -> s.copy(region = url) }
+                    }
+                    if (state.regions.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = viewModel::refreshRegionPings,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            enabled = !state.regionPingsLoading,
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                            Text(
+                                stringResource(
+                                    if (state.regionPingsLoading) R.string.settings_region_ping_checking
+                                    else R.string.settings_region_ping_refresh,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 SettingSwitch(stringResource(R.string.settings_session_proxy), settings.stream.sessionProxyEnabled) { enabled ->
@@ -810,6 +813,7 @@ private fun SettingsContent(
                     overrides = settings.dlssOverrides,
                     subscription = state.subscriptionInfo,
                     signedIn = state.authSession != null,
+                    membershipTierFallback = state.authSession?.user?.membershipTier.orEmpty(),
                     onChange = viewModel::updateDlssOverrides,
                 )
             }

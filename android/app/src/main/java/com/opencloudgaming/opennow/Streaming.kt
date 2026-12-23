@@ -1434,6 +1434,9 @@ object NativeStreamInputRouter {
 
     fun setSystemMenuHandler(handler: (() -> Unit)?) {
         systemMenuHandler = handler
+        if (handler == null) {
+            overlayShortcutTracker.reset()
+        }
     }
 
     fun setSystemBackHandler(handler: (() -> Unit)?) {

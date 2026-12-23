@@ -5429,7 +5429,11 @@ private fun GameCard(
     }
 }
 
-internal fun catalogCardImageUrl(game: GameInfo, tvProfile: Boolean): String? {
+internal fun catalogCardImageUrl(
+    game: GameInfo,
+    tvProfile: Boolean,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): String? {
     val source = if (tvProfile) {
         game.tvCardImageUrl?.takeIf { it.isNotBlank() }
             ?: game.imageUrl?.takeIf { it.isNotBlank() }
@@ -5438,7 +5442,7 @@ internal fun catalogCardImageUrl(game: GameInfo, tvProfile: Boolean): String? {
             ?.takeIf { it.isNotBlank() }
             ?.takeIf { !it.contains("img.nvidiagrid.net") || it.contains("/GAME_BOX_ART_") }
     } ?: return null
-    return optimizedNvidiaImageUrl(source, if (tvProfile) 272 else 400)
+    return optimizedNvidiaImageUrl(source, if (tvProfile) 272 else 400, sdkInt)
 }
 
 internal fun shouldOverlayCatalogCardTitle(tvProfile: Boolean): Boolean = tvProfile

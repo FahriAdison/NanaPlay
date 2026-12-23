@@ -62,7 +62,14 @@ class AndroidTvUiBehaviorTest {
             tvCardImageUrl = gameBoxArt,
         )
 
-        assertEquals(gameBoxArt, catalogCardImageUrl(game, tvProfile = false))
+        assertEquals(
+            "https://img.nvidiagrid.net/apps/123/ZZ/GAME_BOX_ART_01_example.jpg;f=webp;w=400",
+            catalogCardImageUrl(game, tvProfile = false, sdkInt = 28),
+        )
+        assertEquals(
+            "https://img.nvidiagrid.net/apps/123/ZZ/GAME_BOX_ART_01_example.jpg;f=jpg;w=400",
+            catalogCardImageUrl(game, tvProfile = false, sdkInt = 27),
+        )
         assertFalse(shouldOverlayCatalogCardTitle(tvProfile = false))
         assertTrue(shouldShowCatalogCardActions(tvProfile = false, controllerActionMode = false))
     }
@@ -89,7 +96,11 @@ class AndroidTvUiBehaviorTest {
 
         assertEquals(
             "https://img.nvidiagrid.net/apps/box-art.jpg;f=webp;w=272",
-            catalogCardImageUrl(game, tvProfile = true),
+            catalogCardImageUrl(game, tvProfile = true, sdkInt = 28),
+        )
+        assertEquals(
+            "https://img.nvidiagrid.net/apps/box-art.jpg;f=jpg;w=272",
+            catalogCardImageUrl(game, tvProfile = true, sdkInt = 27),
         )
         assertTrue(shouldOverlayCatalogCardTitle(tvProfile = true))
         assertFalse(shouldShowCatalogCardActions(tvProfile = true, controllerActionMode = false))
@@ -218,8 +229,9 @@ class AndroidTvUiBehaviorTest {
 
     @Test
     fun tvUsesStableAudioBufferingWhileMobileKeepsLowLatencyAudio() {
-        assertFalse(shouldUseLowLatencyStreamAudio(androidTvProfile = true))
-        assertTrue(shouldUseLowLatencyStreamAudio(androidTvProfile = false))
+        assertFalse(shouldUseLowLatencyStreamAudio(androidTvProfile = true, sdkInt = 26))
+        assertTrue(shouldUseLowLatencyStreamAudio(androidTvProfile = false, sdkInt = 26))
+        assertFalse(shouldUseLowLatencyStreamAudio(androidTvProfile = false, sdkInt = 25))
     }
 
     @Test

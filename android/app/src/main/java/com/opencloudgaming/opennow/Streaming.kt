@@ -735,7 +735,6 @@ class GfnSignalingClient(
     private val signalingHttp = signalingWebSocketHttpClient(http)
     private var webSocket: WebSocket? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val statsPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var heartbeatJob: Job? = null
     private var peerId = 0
     private var remotePeerId = 1

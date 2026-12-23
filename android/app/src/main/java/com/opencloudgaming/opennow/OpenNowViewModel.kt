@@ -1082,7 +1082,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
         val session = state.value.authSession
         if (shouldRefresh && session != null) {
-            refreshAfterAuth(session)
+            viewModelScope.launch {
+                refreshAfterAuth(session)
+            }
         }
         checkAnnouncements()
     }

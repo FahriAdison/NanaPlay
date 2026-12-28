@@ -7083,7 +7083,7 @@ private fun gameMatchesSearch(game: GameInfo, query: String): Boolean {
 private fun favoriteOrderedGames(games: List<GameInfo>, favoriteIds: List<String>): List<GameInfo> {
     val favoriteSet = favoriteIds.toSet()
     val favorites = games.filter { it.id in favoriteSet }
-    return if (favorites.isNotEmpty()) favorites + games.filterNot { it.id in favoriteIds } else games
+    return if (favorites.isNotEmpty()) favorites + games.filterNot { it.id in favoriteSet } else games
 }
 
 @Composable

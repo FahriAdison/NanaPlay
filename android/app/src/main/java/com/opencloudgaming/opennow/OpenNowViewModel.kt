@@ -285,6 +285,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     private var streamSessionReportAccumulator: StreamSessionReportAccumulator? = null
     private var lastSessionReportNetworkSampleAtMs: Long = 0L
     private var lastThermalWarningCheckAtMs: Long = 0L
+    private var quickLaunchJob: Job? = null
+    private var printedWasteJob: Job? = null
+    private var quickLaunchGeneration: Long = 0L
     private var sessionReportFinalizedForStop: Boolean = false
     private var deviceRecommendation: AndroidDeviceRecommendation? = null
     private val settingsDiagnosticTapTracker = RapidTapTracker()
@@ -357,6 +360,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
 
     private fun cancelAccountScopedJobs() {
         pollingGeneration++
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         launchJob?.cancel()
         launchJob = null
         retryQueueJob?.cancel()
@@ -1071,6 +1079,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val shouldRefresh = deferInitialCatalogRefresh
         deferInitialCatalogRefresh = false
         openedFromShortcutColdStart = false
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         _state.update {
             it.copy(
                 pendingPrintedWasteGame = null,
@@ -2034,10 +2047,34 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** 1.0.124: pin a launcher shortcut that streams this game directly. */
-    fun addGameHomeShortcut(game: GameInfo, quickLaunchMode: Boolean = true) {
+    fun updatePendingOneSessionOverride(transform: (StreamSettings) -> StreamSettings) {
+        _state.update { current ->
+            val active = current.pendingOneSessionOverride ?: return@update current
+            current.copy(
+                pendingOneSessionOverride = transform(active).withAndroidSettingsAvailability().withCodecColorCompatibility(),
+            )
+        }
+    }
+
+    fun clearPendingOneSessionOverride() {
+        _state.update { current ->
+            if (current.pendingOneSessionOverride == null) current else current.copy(pendingOneSessionOverride = null)
+        }
+    }
+
+    fun addGameHomeShortcut(
+        game: GameInfo,
+        quickLaunchMode: Boolean = true,
+        removeCustomIconFirst: Boolean = false,
+    ) {
         val app = getApplication<Application>()
         viewModelScope.launch {
-            GameHomeShortcuts.addHomeShortcut(app, game, quickLaunchMode = quickLaunchMode)
+            GameHomeShortcuts.addHomeShortcut(
+                context = app,
+                game = game,
+                quickLaunchMode = quickLaunchMode,
+                removeCustomIconFirst = removeCustomIconFirst,
+            )
         }
     }
 
@@ -2045,7 +2082,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         GameHomeShortcuts.saveCustomIcon(getApplication(), game.id, sourceUri)
 
     fun removeCustomShortcutIcon(game: GameInfo) {
-        GameHomeShortcuts.removeCustomIcon(getApplication(), game.id)
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            GameHomeShortcuts.removeCustomIcon(app, game.id)
+        }
     }
 
     fun updateFavorites(gameId: String) {
@@ -2076,7 +2116,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissStoreChoice() {
-        _state.update { it.copy(pendingStoreChoiceGame = null) }
+        _state.update { it.copy(pendingStoreChoiceGame = null, pendingOneSessionOverride = null) }
     }
 
     fun chooseStore(game: GameInfo) {
@@ -2089,8 +2129,13 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun playVariant(game: GameInfo, variant: GameVariant) {
-        _state.update { it.copy(pendingStoreChoiceGame = null) }
-        play(game.withSelectedVariant(variant.id), skipStoreChoice = true)
+        val sessionOverride = state.value.pendingOneSessionOverride
+        _state.update { it.copy(pendingStoreChoiceGame = null, pendingOneSessionOverride = null) }
+        play(
+            game.withSelectedVariant(variant.id),
+            skipStoreChoice = true,
+            oneSessionSettingsOverride = sessionOverride,
+        )
     }
 
     fun play(
@@ -2133,7 +2178,14 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             }
             if (launchVariants.size > 1) {
                 recordDebugEvent("launch", "Waiting for launcher choice game=${game.title} variants=${launchVariants.size}")
-                _state.update { it.copy(pendingStoreChoiceGame = game, selectedGame = null, error = null) }
+                _state.update {
+                    it.copy(
+                        pendingStoreChoiceGame = game,
+                        pendingOneSessionOverride = oneSessionSettingsOverride,
+                        selectedGame = null,
+                        error = null,
+                    )
+                }
                 return
             }
         }
@@ -2184,6 +2236,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 ),
             )
             resetThermalWarningState()
+            openNowApplication.releaseCachedArtworkForStream()
             _state.update {
                 it.copy(
                     streamStatus = "queue",
@@ -2529,6 +2582,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
         recordDebugEvent("stream", "Session ready for native stream ${anchoredSession.debugSummary()}")
         resetThermalWarningState()
+        openNowApplication.releaseCachedArtworkForStream()
         _state.update {
             it.copy(
                 streamSession = anchoredSession,
@@ -2611,6 +2665,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             "Stop requested status=${beforeStop.streamStatus} session=${beforeStop.streamSession?.shortDebugId().orEmpty()} game=${beforeStop.streamGame?.title.orEmpty()}",
         )
         pollingGeneration++
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         launchJob?.cancel()
         launchJob = null
         retryQueueJob?.cancel()
@@ -2836,6 +2895,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             resetThermalWarningState()
+            openNowApplication.releaseCachedArtworkForStream()
             _state.update {
                 it.copy(
                     streamStatus = "queue",
@@ -2952,6 +3012,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             val cachedActive = state.value.activeSession
             val returnPage = state.value.page.takeUnless { it == AppPage.Stream } ?: state.value.streamReturnPage ?: AppPage.Home
             resetThermalWarningState()
+            openNowApplication.releaseCachedArtworkForStream()
             _state.update {
                 it.copy(
                     streamStatus = "queue",
@@ -3142,6 +3203,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             "PrintedWaste selection game=${game.title} zone=${hostForDebug(zoneUrl)} auto=${zoneUrl == null} pingMs=${pingMs ?: -1} hasOverride=${sessionOverride != null}",
         )
         pollingGeneration++
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         launchJob?.cancel()
         launchJob = null
         retryQueueJob?.cancel()
@@ -3232,6 +3298,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     fun dismissPrintedWasteSelector(): Boolean {
         val shouldMinimize = openedFromShortcutColdStart
         openedFromShortcutColdStart = false
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         _state.update {
             it.copy(
                 pendingPrintedWasteGame = null,
@@ -3646,6 +3717,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             ).firstOrNull { !it.isLikelyDirectServerUrl() } ?: effectiveStreamingBaseUrl(auth)
             val returnPage = snapshot.streamReturnPage ?: snapshot.page.takeUnless { it == AppPage.Stream } ?: AppPage.Home
 
+            openNowApplication.releaseCachedArtworkForStream()
             _state.update {
                 it.copy(
                     streamSession = null,
@@ -3725,6 +3797,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 if (readySession == null || !readySession.isReadyForStream()) return@onSuccess
                 val anchoredSession = readySession.withSessionTimerAnchor()
                 recordDebugEvent("recovery", "Recovery claim ready ${anchoredSession.debugSummary()}")
+                openNowApplication.releaseCachedArtworkForStream()
                 _state.update {
                     it.copy(
                         streamSession = anchoredSession,
@@ -3871,8 +3944,14 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         }
         val id = extractExternalLaunchId(intent)
         if (id.isNullOrBlank()) return
-        val isShortcut = GameHomeShortcuts.isGameLaunchIntent(intent)
-        val wantsQuickLaunch = isShortcut && GameHomeShortcuts.isQuickLaunchIntent(intent)
+        val app = getApplication<Application>()
+        val hasShortcutMarker = GameHomeShortcuts.hasShortcutMarker(intent)
+        val isShortcut = GameHomeShortcuts.isGameLaunchIntent(app, intent)
+        if (hasShortcutMarker && !isShortcut) {
+            recordDebugEvent("security", "Rejected shortcut intent with invalid nonce id=$id")
+            return
+        }
+        val wantsQuickLaunch = isShortcut && GameHomeShortcuts.isQuickLaunchIntent(app, intent)
         if (wantsQuickLaunch) {
             if (state.value.streamStatus in setOf("connecting", "streaming")) {
                 recordDebugEvent("launch", "Ignored shortcut quick launch while stream active id=$id")
@@ -3883,16 +3962,22 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             if (coldStart) deferInitialCatalogRefresh = true
             launchJob?.cancel()
             launchJob = null
+            printedWasteJob?.cancel()
+            printedWasteJob = null
+            quickLaunchJob?.cancel()
+            val generation = ++quickLaunchGeneration
             _state.update {
                 it.copy(
                     quickLaunchMode = true,
                     pendingQuickLaunchResolving = true,
+                    pendingPrintedWasteGame = null,
                     pendingStoreChoiceGame = null,
                     error = null,
                 )
             }
-            viewModelScope.launch {
+            quickLaunchJob = viewModelScope.launch {
                 val game = resolveGameForQuickLaunch(id, intent)
+                if (generation != quickLaunchGeneration) return@launch
                 val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
                 val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
                 _state.update {
@@ -3903,6 +3988,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 authRestoreJob?.join()
+                if (generation != quickLaunchGeneration) return@launch
                 val auth = state.value.authSession
                 if (auth == null) {
                     deferInitialCatalogRefresh = false
@@ -3918,7 +4004,8 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 if (shouldUsePrintedWasteQueue(auth)) {
-                    loadPrintedWasteQueue(game)
+                    printedWasteJob?.cancel()
+                    printedWasteJob = launch { loadPrintedWasteQueue(game) }
                 } else {
                     _state.update {
                         it.copy(
@@ -3930,11 +4017,15 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        viewModelScope.launch {
+        quickLaunchJob?.cancel()
+        val generation = ++quickLaunchGeneration
+        quickLaunchJob = viewModelScope.launch {
             val game = resolveGameForQuickLaunch(id, intent)
+            if (generation != quickLaunchGeneration) return@launch
             val baseSettings = streamSettingsBeforeDeviceAdjustment(game.id)
             val oneSessionOverride = ExternalLaunchSettings.fromIntent(intent, baseSettings)
             authRestoreJob?.join()
+            if (generation != quickLaunchGeneration) return@launch
             play(game, oneSessionSettingsOverride = oneSessionOverride)
         }
     }
@@ -5132,6 +5223,11 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         val returnPage = snapshot.streamReturnPage ?: AppPage.Home
         recordDebugEvent("stream", "User chose try another server after video offer timeout game=${game?.title}")
         pollingGeneration++
+        quickLaunchGeneration++
+        quickLaunchJob?.cancel()
+        quickLaunchJob = null
+        printedWasteJob?.cancel()
+        printedWasteJob = null
         launchJob?.cancel()
         launchJob = null
         retryQueueJob?.cancel()

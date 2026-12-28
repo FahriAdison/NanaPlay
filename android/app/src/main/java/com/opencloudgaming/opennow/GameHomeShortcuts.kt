@@ -26,6 +26,8 @@ import coil3.size.Scale
 import coil3.toBitmap
 import com.papahchan.nanaplay.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -33,8 +35,11 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -127,26 +132,79 @@ internal fun shortcutArtworkCandidateUrls(game: GameInfo, sdkInt: Int = Build.VE
 
 private const val SHORTCUT_FETCH_SIZE_PX = 512
 
+internal fun shortcutSampleSizeForBounds(
+    outWidth: Int,
+    outHeight: Int,
+    targetSizePx: Int,
+    maxPixels: Long = 64L * 1024L * 1024L,
+): Int? {
+    if (outWidth <= 0 || outHeight <= 0 || targetSizePx <= 0) return null
+    val totalPixels = outWidth.toLong() * outHeight.toLong()
+    if (totalPixels > maxPixels) return null
+    var sampleSize = 1
+    while (max(outWidth / sampleSize, outHeight / sampleSize) > targetSizePx * 2) {
+        sampleSize *= 2
+    }
+    return sampleSize
+}
+
+internal fun isValidShortcutNonce(expected: String?, candidate: String?): Boolean {
+    if (expected.isNullOrBlank() || candidate.isNullOrBlank()) return false
+    return MessageDigest.isEqual(
+        expected.toByteArray(Charsets.UTF_8),
+        candidate.toByteArray(Charsets.UTF_8),
+    )
+}
+
 internal object GameHomeShortcuts {
 
     private const val SHORTCUT_MARKER = "from_home_shortcut"
     private const val EXTRA_QUICK_LAUNCH = "quick_launch"
+    private const val EXTRA_NONCE = "shortcut_nonce"
+    private const val SHORTCUT_PREFS = "nanaplay_shortcut_security"
+    private const val PREF_INTENT_NONCE = "intent_nonce"
     private const val ARTWORK_TIMEOUT_MS = 3_500L
     private const val SHORTCUT_LABEL_MAX = 12
     private const val ADAPTIVE_CANVAS_PX = 432
     private const val ADAPTIVE_SAFE_INNER_PX = 276 // ~69dp inside 108dp safe zone (18% inset per side)
     private const val LEGACY_CANVAS_PX = 256
-    private const val MAX_CUSTOM_ICON_BYTES = 16 * 1024 * 1024
+    private const val MAX_CUSTOM_ICON_BYTES = 16 * 1024 * 1024L
+    private const val MAX_ICON_PIXELS = 64L * 1024L * 1024L
     private const val ICON_DIR = "shortcut_icons"
     private const val META_DIR = "shortcut_meta"
+    private val shortcutFileNamePattern = Regex("""^np-[A-Za-z0-9\-_]{16}\.(png|json)$""")
+    private val iconLocks = ConcurrentHashMap<String, Mutex>()
+    private val nonceLock = Any()
 
-    /** True when this intent came from a pinned shortcut. */
-    fun isGameLaunchIntent(intent: Intent?): Boolean =
+    private fun lockFor(gameId: String): Mutex =
+        iconLocks.getOrPut(shortcutIdFor(gameId)) { Mutex() }
+
+    private fun getOrCreateIntentNonce(context: Context): String = synchronized(nonceLock) {
+        val prefs = context.applicationContext.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(PREF_INTENT_NONCE, null)
+        if (!existing.isNullOrBlank()) return existing
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val generated = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        prefs.edit().putString(PREF_INTENT_NONCE, generated).apply()
+        generated
+    }
+
+    /** True when the intent claims to originate from a pinned shortcut (even if unverified). */
+    fun hasShortcutMarker(intent: Intent?): Boolean =
         intent?.getBooleanExtra(SHORTCUT_MARKER, false) == true
 
-    /** True when the shortcut was configured for Quick Launcher mode (default true). */
-    fun isQuickLaunchIntent(intent: Intent?): Boolean =
-        isGameLaunchIntent(intent) && intent?.getBooleanExtra(EXTRA_QUICK_LAUNCH, true) == true
+    /** True only when this intent came from a pinned shortcut bearing our per-install nonce. */
+    fun isGameLaunchIntent(context: Context, intent: Intent?): Boolean {
+        if (!hasShortcutMarker(intent)) return false
+        val expected = getOrCreateIntentNonce(context)
+        val candidate = intent?.getStringExtra(EXTRA_NONCE)
+        return isValidShortcutNonce(expected, candidate)
+    }
+
+    /** True when the verified shortcut was configured for Quick Launcher mode (default true). */
+    fun isQuickLaunchIntent(context: Context, intent: Intent?): Boolean =
+        isGameLaunchIntent(context, intent) && intent?.getBooleanExtra(EXTRA_QUICK_LAUNCH, true) == true
 
     fun shortcutIdFor(gameId: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(gameId.toByteArray(Charsets.UTF_8))
@@ -170,7 +228,7 @@ internal object GameHomeShortcuts {
         File(File(context.filesDir, META_DIR), "${shortcutIdFor(gameId)}.json")
 
     fun hasCustomIcon(context: Context, gameId: String): Boolean =
-        customIconFile(context, gameId).let { it.exists() && it.length() > 0L }
+        customIconFile(context, gameId).let { it.isFile && it.length() > 0L }
 
     fun removeCustomIcon(context: Context, gameId: String): Boolean {
         val file = customIconFile(context, gameId)
@@ -179,53 +237,70 @@ internal object GameHomeShortcuts {
 
     suspend fun saveCustomIcon(context: Context, gameId: String, sourceUri: Uri): Boolean =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(sourceUri)
-                    .size(SHORTCUT_FETCH_SIZE_PX)
-                    .scale(Scale.FILL)
-                    .allowHardware(false)
-                    .build()
-                val coilBitmap = (context.imageLoader.execute(request) as? SuccessResult)
-                    ?.image
-                    ?.toBitmap()
-                val loaded = coilBitmap ?: decodeFallbackDownsampled(context, sourceUri)
-                    ?: return@runCatching false
-                val ownsLoaded = coilBitmap == null
-                val square = cropCenterSquare(loaded, SHORTCUT_FETCH_SIZE_PX)
-                if (ownsLoaded && loaded !== square && !loaded.isRecycled) loaded.recycle()
+            lockFor(gameId).withLock {
                 val target = customIconFile(context, gameId)
-                target.parentFile?.mkdirs()
-                val tmp = File(context.cacheDir, "${shortcutIdFor(gameId)}.icon.tmp")
+                val parent = target.parentFile ?: return@withLock false
+                parent.mkdirs()
+                val stagedInput = runCatching { File.createTempFile("${shortcutIdFor(gameId)}_in_", ".tmp", parent) }
+                    .getOrNull() ?: return@withLock false
+                var square: Bitmap? = null
+                var tmpOut: File? = null
                 try {
-                    tmp.outputStream().use { out ->
-                        if (!square.compress(Bitmap.CompressFormat.PNG, 95, out)) {
+                    val mime = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull()
+                    if (mime != null && !mime.startsWith("image/", ignoreCase = true)) {
+                        return@withLock false
+                    }
+                    val copied = copyBoundedToFile(context, sourceUri, stagedInput, MAX_CUSTOM_ICON_BYTES)
+                    if (!copied) return@withLock false
+                    if (readValidatedSampleSize(stagedInput) == null) return@withLock false
+
+                    val request = ImageRequest.Builder(context)
+                        .data(stagedInput)
+                        .size(SHORTCUT_FETCH_SIZE_PX)
+                        .scale(Scale.FILL)
+                        .allowHardware(false)
+                        .build()
+                    val coilBitmap = (context.imageLoader.execute(request) as? SuccessResult)
+                        ?.image
+                        ?.toBitmap()
+                    val loaded = coilBitmap ?: decodeFallbackDownsampled(stagedInput)
+                        ?: return@withLock false
+                    val ownsLoaded = coilBitmap == null
+                    val cropped = cropCenterSquare(loaded, SHORTCUT_FETCH_SIZE_PX)
+                    square = cropped
+                    if (ownsLoaded && loaded !== cropped && !loaded.isRecycled) loaded.recycle()
+
+                    tmpOut = File.createTempFile("${shortcutIdFor(gameId)}_out_", ".tmp", parent)
+                    tmpOut.outputStream().use { out ->
+                        if (!cropped.compress(Bitmap.CompressFormat.PNG, 95, out)) {
                             error("PNG encode failed")
                         }
                     }
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
+                    if (!tmpOut.renameTo(target)) {
+                        tmpOut.copyTo(target, overwrite = true)
                     }
+                    true
+                } catch (_: Throwable) {
+                    false
                 } finally {
-                    tmp.delete()
-                    if (!square.isRecycled) square.recycle()
+                    stagedInput.delete()
+                    tmpOut?.delete()
+                    square?.takeIf { !it.isRecycled }?.recycle()
                 }
-                true
-            }.getOrDefault(false)
+            }
         }
 
     fun saveMetadata(context: Context, game: GameInfo, quickLaunchMode: Boolean) {
         runCatching {
             val target = metadataFile(context, game.id)
-            target.parentFile?.mkdirs()
+            val parent = target.parentFile ?: return
+            parent.mkdirs()
             val encoded = OpenNowJson.encodeToString(game.toShortcutMetadata(quickLaunchMode))
-            val tmp = File(context.cacheDir, "${shortcutIdFor(game.id)}.meta.tmp")
+            val tmp = File.createTempFile("${shortcutIdFor(game.id)}_meta_", ".tmp", parent)
             try {
                 tmp.writeText(encoded, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
                 }
             } finally {
                 tmp.delete()
@@ -235,10 +310,29 @@ internal object GameHomeShortcuts {
 
     fun loadMetadata(context: Context, gameId: String): ShortcutMetadata? {
         val file = metadataFile(context, gameId)
-        if (!file.exists() || file.length() > 64 * 1024L) return null
+        if (!file.isFile || file.length() <= 0L || file.length() > 64 * 1024L) return null
         return runCatching {
             OpenNowJson.decodeFromString<ShortcutMetadata>(file.readText(Charsets.UTF_8))
         }.getOrNull()
+    }
+
+    private fun pruneOrphanedShortcutFiles(context: Context, manager: ShortcutManager, keepId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        val activeIds = runCatching {
+            manager.pinnedShortcuts.mapTo(mutableSetOf()) { it.id }
+        }.getOrNull() ?: return
+        activeIds.add(keepId)
+        for (dirName in listOf(ICON_DIR, META_DIR)) {
+            val dir = File(context.filesDir, dirName)
+            if (!dir.isDirectory) continue
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile || !shortcutFileNamePattern.matches(file.name)) return@forEach
+                val id = file.name.substringBeforeLast('.')
+                if (id !in activeIds) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
     }
 
     /** Must be called from a coroutine; network/disk work happens on IO, manager calls on Main. */
@@ -246,6 +340,7 @@ internal object GameHomeShortcuts {
         context: Context,
         game: GameInfo,
         quickLaunchMode: Boolean = true,
+        removeCustomIconFirst: Boolean = false,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
             withContext(Dispatchers.Main) {
@@ -261,18 +356,22 @@ internal object GameHomeShortcuts {
             return
         }
         val id = shortcutIdFor(game.id)
-        withContext(Dispatchers.IO) {
-            saveMetadata(context, game, quickLaunchMode)
+        if (removeCustomIconFirst) {
+            withContext(Dispatchers.IO) {
+                lockFor(game.id).withLock { removeCustomIcon(context, game.id) }
+            }
         }
+        val safeTitle = game.title.trim().ifBlank { "NanaPlay" }
         val intent = Intent(Intent.ACTION_VIEW)
             .setClass(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("id", game.id)
             .putExtra("uuid", game.uuid)
             .putExtra("launchAppId", game.launchAppId)
-            .putExtra("title", game.title)
+            .putExtra("title", safeTitle)
             .putExtra(SHORTCUT_MARKER, true)
             .putExtra(EXTRA_QUICK_LAUNCH, quickLaunchMode)
+            .putExtra(EXTRA_NONCE, getOrCreateIntentNonce(context))
         val pinnedIntent = PendingIntent.getActivity(
             context,
             id.hashCode(),
@@ -280,21 +379,37 @@ internal object GameHomeShortcuts {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val icon = buildShortcutIcon(context, game)
-        val shortcut = ShortcutInfo.Builder(context, id)
-            .setShortLabel(game.title.take(SHORTCUT_LABEL_MAX))
-            .setLongLabel(game.title)
-            .setIcon(icon)
-            .setIntent(intent)
-            .build()
+        val shortcut = runCatching {
+            ShortcutInfo.Builder(context, id)
+                .setShortLabel(safeTitle.take(SHORTCUT_LABEL_MAX))
+                .setLongLabel(safeTitle)
+                .setIcon(icon)
+                .setIntent(intent)
+                .build()
+        }.getOrNull()
+        if (shortcut == null) {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, R.string.home_shortcut_unsupported, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val alreadyPinned = runCatching { manager.pinnedShortcuts.any { it.id == id } }.getOrDefault(false)
         val updated = if (alreadyPinned) {
             runCatching { manager.updateShortcuts(listOf(shortcut)) }.getOrDefault(false)
         } else {
             false
         }
-        val success = updated || runCatching {
-            manager.requestPinShortcut(shortcut, pinnedIntent.intentSender)
-        }.getOrDefault(false)
+        val success = if (alreadyPinned) {
+            updated
+        } else {
+            runCatching { manager.requestPinShortcut(shortcut, pinnedIntent.intentSender) }.getOrDefault(false)
+        }
+        if (success) {
+            withContext(Dispatchers.IO) {
+                saveMetadata(context, game, quickLaunchMode)
+                pruneOrphanedShortcutFiles(context, manager, keepId = id)
+            }
+        }
         withContext(Dispatchers.Main) {
             val message = when {
                 updated -> R.string.home_shortcut_updated
@@ -337,8 +452,14 @@ internal object GameHomeShortcuts {
 
     private fun loadCustomIconBitmap(context: Context, gameId: String): Bitmap? {
         val file = customIconFile(context, gameId)
-        if (!file.exists() || file.length() <= 0L || file.length() > MAX_CUSTOM_ICON_BYTES) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        if (!file.isFile || file.length() <= 0L || file.length() > MAX_CUSTOM_ICON_BYTES) return null
+        val sampleSize = readValidatedSampleSize(file) ?: return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = false
+        }
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
     }
 
     private suspend fun fetchFirstArtworkBitmap(context: Context, game: GameInfo): Bitmap? {
@@ -358,24 +479,43 @@ internal object GameHomeShortcuts {
         return null
     }
 
-    private fun decodeFallbackDownsampled(context: Context, uri: Uri): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sampleSize = 1
-        while (min(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > SHORTCUT_FETCH_SIZE_PX * 2) {
-            sampleSize *= 2
+    private fun copyBoundedToFile(context: Context, uri: Uri, destination: File, maxBytes: Long): Boolean {
+        val input = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() ?: return false
+        input.use { stream ->
+            destination.outputStream().use { output ->
+                val buffer = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return false
+                    output.write(buffer, 0, read)
+                }
+                return total > 0L
+            }
         }
+    }
+
+    private fun readValidatedSampleSize(file: File): Int? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        return shortcutSampleSizeForBounds(
+            outWidth = bounds.outWidth,
+            outHeight = bounds.outHeight,
+            targetSizePx = SHORTCUT_FETCH_SIZE_PX,
+            maxPixels = MAX_ICON_PIXELS,
+        )
+    }
+
+    private fun decodeFallbackDownsampled(file: File): Bitmap? {
+        val sampleSize = readValidatedSampleSize(file) ?: return null
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = false
         }
-        return context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, opts)
-        }
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
     }
 
     private fun cropCenterSquare(source: Bitmap, targetSize: Int): Bitmap {

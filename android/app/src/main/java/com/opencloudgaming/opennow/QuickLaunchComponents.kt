@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.opencloudgaming.opennow.ui.theme.OpenNowPalette
 import com.papahchan.nanaplay.R
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Compact expandable stream settings card shown inside the PrintedWaste / Quick Launcher dialog.
@@ -71,6 +74,8 @@ internal fun QuickStreamSettingsCard(
     onUpdateGame: ((StreamSettings) -> StreamSettings) -> Unit,
     onResetGame: () -> Unit,
     onOpenFullSettings: () -> Unit,
+    onUpdateSessionOverride: (((StreamSettings) -> StreamSettings) -> Unit)? = null,
+    onClearSessionOverride: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val hasPerGameOverride = state.settings.perGameSettings.containsKey(game.id)
@@ -94,7 +99,11 @@ internal fun QuickStreamSettingsCard(
     }
     val bitratePresets = remember { listOf(15, 35, 50, 75, 100) }
     val applyTransform: ((StreamSettings) -> StreamSettings) -> Unit = { transform ->
-        if (usePerGame) onUpdateGame(transform) else onUpdateGlobal(transform)
+        when {
+            sessionOverride != null && onUpdateSessionOverride != null -> onUpdateSessionOverride(transform)
+            usePerGame -> onUpdateGame(transform)
+            else -> onUpdateGlobal(transform)
+        }
     }
 
     val scopeLabel = when {
@@ -176,12 +185,33 @@ internal fun QuickStreamSettingsCard(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                 )
                 if (sessionOverride != null) {
-                    Text(
-                        stringResource(R.string.quick_stream_session_override_hint),
-                        color = OpenNowPalette.StatusNotice,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.quick_stream_session_override_hint),
+                            color = OpenNowPalette.StatusNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onClearSessionOverride != null) {
+                            TextButton(
+                                onClick = onClearSessionOverride,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.quick_stream_clear_session_override),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Scope toggle: Global vs This game
@@ -364,12 +394,26 @@ internal fun ShortcutCustomizationDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pinned = remember(game.id) { GameHomeShortcuts.isShortcutPinned(context, game.id) }
-    var hasCustomIcon by remember(game.id) { mutableStateOf(GameHomeShortcuts.hasCustomIcon(context, game.id)) }
-    var quickLaunchMode by remember(game.id) {
-        mutableStateOf(GameHomeShortcuts.loadMetadata(context, game.id)?.quickLaunchMode ?: true)
-    }
+    var pinned by remember(game.id) { mutableStateOf(false) }
+    var hasCustomIcon by remember(game.id) { mutableStateOf(false) }
+    var quickLaunchMode by remember(game.id) { mutableStateOf(true) }
+    var pendingRemoveCustomIcon by remember(game.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var metadataLoaded by remember(game.id) { mutableStateOf(false) }
+
+    LaunchedEffect(game.id) {
+        val loaded = withContext(Dispatchers.IO) {
+            Triple(
+                GameHomeShortcuts.isShortcutPinned(context, game.id),
+                GameHomeShortcuts.hasCustomIcon(context, game.id),
+                GameHomeShortcuts.loadMetadata(context, game.id)?.quickLaunchMode ?: true,
+            )
+        }
+        pinned = loaded.first
+        hasCustomIcon = loaded.second
+        quickLaunchMode = loaded.third
+        metadataLoaded = true
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -378,7 +422,9 @@ internal fun ShortcutCustomizationDialog(
         busy = true
         scope.launch {
             val saved = viewModel.saveCustomShortcutIcon(game, uri)
-            hasCustomIcon = GameHomeShortcuts.hasCustomIcon(context, game.id)
+            val exists = withContext(Dispatchers.IO) { GameHomeShortcuts.hasCustomIcon(context, game.id) }
+            hasCustomIcon = exists
+            if (saved) pendingRemoveCustomIcon = false
             busy = false
             Toast.makeText(
                 context,
@@ -389,7 +435,7 @@ internal fun ShortcutCustomizationDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = {
             Text(
                 stringResource(R.string.shortcut_dialog_title),
@@ -453,12 +499,9 @@ internal fun ShortcutCustomizationDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (hasCustomIcon) {
+                if (hasCustomIcon && !pendingRemoveCustomIcon) {
                     TextButton(
-                        onClick = {
-                            viewModel.removeCustomShortcutIcon(game)
-                            hasCustomIcon = false
-                        },
+                        onClick = { pendingRemoveCustomIcon = true },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
@@ -479,10 +522,14 @@ internal fun ShortcutCustomizationDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    viewModel.addGameHomeShortcut(game, quickLaunchMode = quickLaunchMode)
+                    viewModel.addGameHomeShortcut(
+                        game,
+                        quickLaunchMode = quickLaunchMode,
+                        removeCustomIconFirst = pendingRemoveCustomIcon,
+                    )
                     onDismiss()
                 },
-                enabled = !busy,
+                enabled = !busy && metadataLoaded,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
@@ -495,6 +542,7 @@ internal fun ShortcutCustomizationDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !busy,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(stringResource(R.string.action_cancel), maxLines = 1)

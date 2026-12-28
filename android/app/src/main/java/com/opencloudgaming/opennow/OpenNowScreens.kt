@@ -2401,6 +2401,23 @@ private fun MainShell(
                         )
                     }
                 }
+                if (state.pendingQuickLaunchResolving && state.pendingPrintedWasteGame == null && state.page != AppPage.Settings && state.page != AppPage.Stream) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .clickable(enabled = false) {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(stringResource(R.string.quick_launch_resolving), color = TextMuted)
+                        }
+                    }
+                }
                 state.pendingPrintedWasteGame?.takeIf { state.page != AppPage.Settings && state.page != AppPage.Stream }?.let { game ->
                     AnimatedLaunchOverlay(Modifier.align(Alignment.Center)) {
                         PrintedWasteSelector(state, game, viewModel)
@@ -16225,6 +16242,8 @@ private fun PrintedWasteSelector(
                             onUpdateGameStream = { transform -> viewModel.updateGameStreamSettings(game.id, transform) },
                             onResetGameStream = { viewModel.resetGameStreamSettings(game.id) },
                             onOpenFullStreamSettings = viewModel::openStreamSettingsFromGameDialog,
+                            onUpdateSessionOverride = viewModel::updatePendingOneSessionOverride,
+                            onClearSessionOverride = viewModel::clearPendingOneSessionOverride,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -16297,6 +16316,8 @@ private fun PrintedWasteSelector(
                             onUpdateGameStream = { transform -> viewModel.updateGameStreamSettings(game.id, transform) },
                             onResetGameStream = { viewModel.resetGameStreamSettings(game.id) },
                             onOpenFullStreamSettings = viewModel::openStreamSettingsFromGameDialog,
+                            onUpdateSessionOverride = viewModel::updatePendingOneSessionOverride,
+                            onClearSessionOverride = viewModel::clearPendingOneSessionOverride,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -16351,6 +16372,8 @@ private fun PrintedWasteOptionsColumn(
     onUpdateGameStream: ((StreamSettings) -> StreamSettings) -> Unit,
     onResetGameStream: () -> Unit,
     onOpenFullStreamSettings: () -> Unit,
+    onUpdateSessionOverride: ((StreamSettings) -> StreamSettings) -> Unit,
+    onClearSessionOverride: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val zoneListState = rememberLazyListState()
@@ -16494,6 +16517,8 @@ private fun PrintedWasteOptionsColumn(
                     onUpdateGame = onUpdateGameStream,
                     onResetGame = onResetGameStream,
                     onOpenFullSettings = onOpenFullStreamSettings,
+                    onUpdateSessionOverride = onUpdateSessionOverride,
+                    onClearSessionOverride = onClearSessionOverride,
                 )
             }
 

@@ -112,7 +112,9 @@ class MainActivity : ComponentActivity() {
                 applyStreamDisplayRefreshRate(streamActive, state.activeStreamSettings?.fps ?: state.settings.stream.fps)
             }
         }
-        viewModel.handleExternalLaunchIntent(intent)
+        if (savedInstanceState == null) {
+            viewModel.handleExternalLaunchIntent(intent)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

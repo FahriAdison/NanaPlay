@@ -1,6 +1,7 @@
 package com.opencloudgaming.opennow
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -89,6 +90,17 @@ class OpenNowApplication : Application(), SingletonImageLoader.Factory {
 
     internal fun releaseCachedArtworkForStream() {
         artworkImageLoader?.memoryCache?.clear()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val shouldClear = level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldClear) {
+            artworkImageLoader?.memoryCache?.clear()
+        }
     }
 
     override fun onTerminate() {

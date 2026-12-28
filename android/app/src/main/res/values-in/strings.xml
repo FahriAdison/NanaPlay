@@ -960,6 +960,7 @@
     <string name="quick_stream_scope_game">Khusus game ini</string>
     <string name="quick_stream_scope_session">Override sesi</string>
     <string name="quick_stream_session_override_hint">Memakai setelan satu sesi dari pintasan/intent.</string>
+    <string name="quick_stream_clear_session_override">Hapus</string>
     <string name="quick_stream_reset_to_global">Reset ke global</string>
     <string name="quick_stream_open_full_settings">Setelan Stream lengkap</string>
     <string name="quick_stream_resolution">Resolusi</string>

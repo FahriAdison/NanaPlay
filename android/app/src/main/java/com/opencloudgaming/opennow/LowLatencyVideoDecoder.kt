@@ -462,14 +462,20 @@ internal class FallbackVideoDecoder(
             }
             runCatching { primary.release() }
             onTuningRejected?.invoke()
-            Log.w(TAG, "Tuned decoder initDecode failed for $codecLabel; falling back to untuned decoder")
-            NativeInputDiagnostics.add(
-                "FallbackVideoDecoder: tuned initDecode failed for $codecLabel, using untuned fallback",
-            )
+            runCatching {
+                Log.w(TAG, "Tuned decoder initDecode failed for $codecLabel; falling back to untuned decoder")
+            }
+            runCatching {
+                NativeInputDiagnostics.add(
+                    "FallbackVideoDecoder: tuned initDecode failed for $codecLabel, using untuned fallback",
+                )
+            }
         }
         val fallback = createFallback()
         if (fallback == null) {
-            NativeInputDiagnostics.add("FallbackVideoDecoder: no fallback decoder available for $codecLabel")
+            runCatching {
+                NativeInputDiagnostics.add("FallbackVideoDecoder: no fallback decoder available for $codecLabel")
+            }
             return VideoCodecStatus.ERROR
         }
         val status = runCatching { fallback.initDecode(settings, decodeCallback) }

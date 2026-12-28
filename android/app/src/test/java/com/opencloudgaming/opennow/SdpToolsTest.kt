@@ -343,6 +343,8 @@ class SdpToolsTest {
 
         assertTrue(nvst.contains("a=video.dx9EnableHdr:0"))
         assertFalse(nvst.contains("a=video.dx9EnableHdr:1"))
+        assertTrue(nvst.contains("a=video.encoderCscMode:3"))
+        assertTrue(nvst.contains("a=video.dynamicRangeMode:0"))
     }
 
     @Test
@@ -351,6 +353,8 @@ class SdpToolsTest {
 
         assertTrue(nvst.contains("a=video.dx9EnableHdr:1"))
         assertFalse(nvst.contains("a=video.dx9EnableHdr:0"))
+        assertTrue(nvst.contains("a=video.encoderCscMode:5"))
+        assertTrue(nvst.contains("a=video.dynamicRangeMode:1"))
     }
 
     @Test

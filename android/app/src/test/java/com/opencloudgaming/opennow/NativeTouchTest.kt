@@ -94,15 +94,39 @@ class NativeTouchTest {
 
     @Test
     fun twoFingersGetDistinctSlotsInOneBatch() {
-        val records = batch(
-            phase = TouchPhase.MOVE,
+        val allocator = TouchSlotAllocator()
+        val down = batch(
+            allocator = allocator,
+            phase = TouchPhase.DOWN,
             pointers = listOf(
                 TouchPointerSample(pointerId = 1, x = 100f, y = 100f),
                 TouchPointerSample(pointerId = 2, x = 900f, y = 500f),
             ),
         )
-        assertEquals(2, records.size)
-        assertEquals(setOf(0, 1), records.map { it.slot }.toSet())
+        assertEquals(2, down.size)
+        assertEquals(setOf(0, 1), down.map { it.slot }.toSet())
+
+        val move = batch(
+            allocator = allocator,
+            phase = TouchPhase.MOVE,
+            pointers = listOf(
+                TouchPointerSample(pointerId = 1, x = 120f, y = 110f),
+                TouchPointerSample(pointerId = 2, x = 910f, y = 510f),
+            ),
+        )
+        assertEquals(2, move.size)
+        assertEquals(setOf(0, 1), move.map { it.slot }.toSet())
+    }
+
+    @Test
+    fun moveNeverAllocatesANewSlot() {
+        val records = batch(
+            phase = TouchPhase.MOVE,
+            pointers = listOf(
+                TouchPointerSample(pointerId = 77, x = 640f, y = 360f),
+            ),
+        )
+        assertTrue(records.isEmpty())
     }
 
     /**
@@ -148,8 +172,15 @@ class NativeTouchTest {
 
     @Test
     fun coordinatesAreClampedIntoRange() {
+        val allocator = TouchSlotAllocator()
+        batch(
+            allocator = allocator,
+            phase = TouchPhase.DOWN,
+            pointers = listOf(TouchPointerSample(pointerId = 1, x = 10f, y = 360f, radiusX = 40f)),
+        )
         // Slightly outside, but within the finger's radius, so it survives and clamps.
         val records = batch(
+            allocator = allocator,
             phase = TouchPhase.MOVE,
             pointers = listOf(TouchPointerSample(pointerId = 1, x = -2f, y = 360f, radiusX = 40f)),
         )

@@ -4,6 +4,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.putJsonArray
@@ -460,6 +461,11 @@ class GfnApiTest {
             codec = VideoCodec.H265,
             colorQuality = ColorQuality.TenBit420,
             hdrEnabled = true,
+            hdrDisplay = HdrDisplayProfile(
+                maxLuminance = 1000f,
+                minLuminance = 0.05f,
+                maxAverageLuminance = 500f,
+            ),
         )
 
         val sessionRequestData = buildMinimalClaimRequestBody("123", "device", settings)
@@ -469,14 +475,32 @@ class GfnApiTest {
         val features = sessionRequestData.getValue("requestedStreamingFeatures").jsonObject
 
         assertEquals(1, monitor.getValue("sdrHdrMode").jsonPrimitive.int)
-        assertEquals(1000, monitor.getValue("displayData").jsonObject
-            .getValue("desiredContentMaxLuminance").jsonPrimitive.int)
+        assertEquals(1000f, monitor.getValue("displayData").jsonObject
+            .getValue("desiredContentMaxLuminance").jsonPrimitive.float, 0.01f)
         assertEquals(true, features.getValue("trueHdr").jsonPrimitive.boolean)
         assertEquals(10, features.getValue("bitDepth").jsonPrimitive.int)
         assertEquals(2, features.getValue("sdrColorSpace").jsonPrimitive.int)
         assertEquals(4, features.getValue("hdrColorSpace").jsonPrimitive.int)
         assertEquals(1, sessionRequestData.getValue("sdrHdrMode").jsonPrimitive.int)
         assertTrue(sessionRequestData.getValue("clientDisplayHdrCapabilities") is kotlinx.serialization.json.JsonObject)
+    }
+
+    @Test
+    fun claimRequestOmitsHdrWhenDisplayLuminanceIsMissing() {
+        val settings = StreamSettings(
+            resolution = "1920x1080",
+            codec = VideoCodec.H265,
+            colorQuality = ColorQuality.TenBit420,
+            hdrEnabled = true,
+            hdrDisplay = null,
+        )
+
+        val sessionRequestData = buildMinimalClaimRequestBody("123", "device", settings)
+            .getValue("sessionRequestData").jsonObject
+        val monitor = sessionRequestData
+            .getValue("clientRequestMonitorSettings").jsonArray.single().jsonObject
+        assertEquals(0, monitor.getValue("sdrHdrMode").jsonPrimitive.int)
+        assertEquals(JsonNull, monitor.getValue("displayData"))
     }
 
     @Test

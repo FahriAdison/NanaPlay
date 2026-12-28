@@ -270,14 +270,15 @@ internal object GameHomeShortcuts {
                     square = cropped
                     if (ownsLoaded && loaded !== cropped && !loaded.isRecycled) loaded.recycle()
 
-                    tmpOut = File.createTempFile("${shortcutIdFor(gameId)}_out_", ".tmp", parent)
-                    tmpOut.outputStream().use { out ->
+                    val outFile = File.createTempFile("${shortcutIdFor(gameId)}_out_", ".tmp", parent)
+                    tmpOut = outFile
+                    outFile.outputStream().use { out ->
                         if (!cropped.compress(Bitmap.CompressFormat.PNG, 95, out)) {
                             error("PNG encode failed")
                         }
                     }
-                    if (!tmpOut.renameTo(target)) {
-                        tmpOut.copyTo(target, overwrite = true)
+                    if (!outFile.renameTo(target)) {
+                        outFile.copyTo(target, overwrite = true)
                     }
                     true
                 } catch (_: Throwable) {

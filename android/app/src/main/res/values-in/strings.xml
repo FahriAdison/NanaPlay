@@ -974,4 +974,13 @@
     <string name="login_tv_opening_url">Membuka URL masuk</string>
     <string name="login_tv_url_copied">URL disalin</string>
     <string name="login_tv_url_copy_failed">Gagal menyalin URL masuk</string>
+    <string name="settings_video_output">Output video</string>
+    <string name="settings_video_output_default">Default (GL Texture)</string>
+    <string name="settings_video_output_surface">Direct Surface (SDR, eksperimental)</string>
+    <string name="settings_video_output_texture">GL Texture (kompatibel)</string>
+    <string name="settings_video_output_hint">Direct Surface menekan copy GPU dan RAM pada stream SDR Android 8+. Otomatis fallback ke GL Texture saat merekam, mengaktifkan sharpness, atau codec tidak cocok.</string>
+    <string name="settings_hdr_unavailable_hint">HDR10 butuh Android 8+, H.265, 30–60 FPS, maks 4K, layar dengan data luminans HDR10 valid, dan decoder hardware Main10.</string>
+    <string name="settings_hdr_warning_title">Aktifkan HDR10?</string>
+    <string name="settings_hdr_warning_body">HDR10 memakai decoding surface 10-bit langsung. Rekaman stream dan sharpening dinonaktifkan selama HDR10 aktif, dan perangkat yang tidak mendukung akan fallback otomatis ke SDR.</string>
+    <string name="settings_hdr_enable_confirm">Aktifkan HDR10</string>
 </resources>

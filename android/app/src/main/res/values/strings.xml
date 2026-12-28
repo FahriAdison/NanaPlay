@@ -975,4 +975,13 @@
     <string name="login_tv_opening_url">Opening sign-in URL</string>
     <string name="login_tv_url_copied">URL copied</string>
     <string name="login_tv_url_copy_failed">Could not copy sign-in URL</string>
+    <string name="settings_video_output">Video output</string>
+    <string name="settings_video_output_default">Default (GL Texture)</string>
+    <string name="settings_video_output_surface">Direct Surface (SDR, experimental)</string>
+    <string name="settings_video_output_texture">GL Texture (compatible)</string>
+    <string name="settings_video_output_hint">Direct Surface lowers GPU copy and RAM usage on Android 8+ SDR streams. Automatically falls back to GL Texture for recording, sharpening, or incompatible codecs.</string>
+    <string name="settings_hdr_unavailable_hint">HDR10 requires Android 8+, H.265, 30–60 FPS, up to 4K, a display reporting valid HDR10 luminance, and a hardware Main10 decoder.</string>
+    <string name="settings_hdr_warning_title">Enable HDR10?</string>
+    <string name="settings_hdr_warning_body">HDR10 uses direct 10-bit surface decoding. Stream recording and sharpening are disabled while HDR10 is active, and unsupported devices fall back to SDR automatically.</string>
+    <string name="settings_hdr_enable_confirm">Enable HDR10</string>
 </resources>

@@ -33,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.annotation.StringRes
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.opencloudgaming.opennow.ui.theme.OpenNowPalette
 import kotlinx.coroutines.withContext
@@ -706,19 +709,116 @@ private fun SettingsContent(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                val hdrAvailable = hasHdrStreamingPlan(state.subscriptionInfo, fallbackMembershipTier) &&
-                    settingsAvailableStream.codec != VideoCodec.AV1
+                val videoOutputDefaultLabel = stringResource(R.string.settings_video_output_default)
+                val videoOutputSurfaceLabel = stringResource(R.string.settings_video_output_surface)
+                val videoOutputTextureLabel = stringResource(R.string.settings_video_output_texture)
+                val videoOutputLabel: (StreamVideoOutput) -> String = { mode ->
+                    when (mode) {
+                        StreamVideoOutput.Default -> videoOutputDefaultLabel
+                        StreamVideoOutput.MediaCodecSurface -> videoOutputSurfaceLabel
+                        StreamVideoOutput.WebRtcTexture -> videoOutputTextureLabel
+                    }
+                }
+                ChoiceMenuRow(
+                    label = stringResource(R.string.settings_video_output),
+                    options = StreamVideoOutput.entries.map { mode ->
+                        ChoiceMenuOption(
+                            value = mode.name,
+                            label = videoOutputLabel(mode),
+                            enabled = mode != StreamVideoOutput.MediaCodecSurface ||
+                                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O,
+                        )
+                    },
+                    selectedLabel = videoOutputLabel(settings.stream.videoOutput),
+                ) { value ->
+                    viewModel.updateStreamSettings { s ->
+                        s.copy(videoOutput = StreamVideoOutput.valueOf(value))
+                    }
+                }
+                Text(
+                    stringResource(R.string.settings_video_output_hint),
+                    color = SettingsTextMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val hdrPlanAndProfileAvailable = hasHdrStreamingPlan(state.subscriptionInfo, fallbackMembershipTier) &&
+                    hdrAvailableForAndroidProfile(settingsAvailableStream)
+                var hdrDeviceSupported by remember(
+                    settingsAvailableStream.resolution,
+                    settingsAvailableStream.aspectRatio,
+                    settingsAvailableStream.fps,
+                    settingsAvailableStream.codec,
+                    hdrPlanAndProfileAvailable,
+                ) { mutableStateOf(false) }
+                LaunchedEffect(
+                    settingsAvailableStream.resolution,
+                    settingsAvailableStream.aspectRatio,
+                    settingsAvailableStream.fps,
+                    settingsAvailableStream.codec,
+                    hdrPlanAndProfileAvailable,
+                ) {
+                    hdrDeviceSupported = if (!hdrPlanAndProfileAvailable) {
+                        false
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            settingsAvailableStream.copy(hdrEnabled = true)
+                                .withHdrDeviceSupport(context)
+                                .hdrEnabled
+                        }
+                    }
+                }
+                val hdrAvailable = hdrPlanAndProfileAvailable && hdrDeviceSupported
+                var showHdrWarningDialog by remember { mutableStateOf(false) }
+                if (showHdrWarningDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showHdrWarningDialog = false },
+                        title = { Text(stringResource(R.string.settings_hdr_warning_title)) },
+                        text = { Text(stringResource(R.string.settings_hdr_warning_body)) },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showHdrWarningDialog = false
+                                    viewModel.updateStreamSettings { s ->
+                                        s.copy(
+                                            hdrEnabled = true,
+                                            colorQuality = ColorQuality.TenBit420,
+                                            streamSharpeningEnabled = false,
+                                        ).withCodecColorCompatibility()
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.settings_hdr_enable_confirm))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showHdrWarningDialog = false },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        },
+                    )
+                }
                 SettingSwitch(
                     stringResource(R.string.settings_hdr),
                     settings.stream.hdrEnabled && hdrAvailable,
                     enabled = hdrAvailable,
                 ) { enabled ->
-                    viewModel.updateStreamSettings { s ->
-                        s.copy(
-                            hdrEnabled = enabled,
-                            colorQuality = if (enabled && !s.colorQuality.name.startsWith("TenBit")) ColorQuality.TenBit420 else s.colorQuality,
-                        ).withCodecColorCompatibility()
+                    if (enabled) {
+                        showHdrWarningDialog = true
+                    } else {
+                        viewModel.updateStreamSettings { s ->
+                            s.withoutHdrTransport().withCodecColorCompatibility()
+                        }
                     }
+                }
+                if (!hdrAvailable) {
+                    Text(
+                        stringResource(R.string.settings_hdr_unavailable_hint),
+                        color = SettingsTextMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 SettingSwitch(stringResource(R.string.settings_stream_sharpening), settings.stream.streamSharpeningEnabled) {
                     viewModel.updateStreamSettings { s -> s.copy(streamSharpeningEnabled = it) }

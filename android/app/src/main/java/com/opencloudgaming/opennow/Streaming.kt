@@ -405,6 +405,11 @@ private class OpenNowVideoDecoderFactory(
     sharedContext: EglBase.Context,
     private val nativeLowLatencyDecoderEnabled: Boolean = false,
     private val requestedFps: () -> Int = { 60 },
+    private val hdrEnabled: () -> Boolean = { false },
+    private val decoderSurface: () -> DecoderSurfaceTarget? = { null },
+    private val directSdrEnabled: () -> Boolean = { false },
+    private val requestTextureOutput: (String) -> Unit = {},
+    private val maxSurfaceQueuedBytes: () -> Long = { SurfaceDecoderQueuePolicy.MAX_QUEUED_BYTES },
 ) : VideoDecoderFactory {
     private val defaultFactory = DefaultVideoDecoderFactory(sharedContext)
     private val hardwareFactory = openNowHardwareVideoDecoderFactory(sharedContext)
@@ -412,6 +417,15 @@ private class OpenNowVideoDecoderFactory(
 
     override fun createDecoder(info: VideoCodecInfo): VideoDecoder? {
         val codec = info.name.toOpenNowVideoCodec()
+        val exactRequestedFps = requestedFps().coerceAtLeast(1)
+        if (hdrEnabled()) {
+            if (codec != VideoCodec.H265) return null
+            return hdrSurfaceDecoder(
+                fps = exactRequestedFps,
+                surface = decoderSurface,
+                maxQueuedBytes = maxSurfaceQueuedBytes(),
+            )
+        }
         val hardwareDecoder = if (codec != null) hardwareFactory.createDecoder(info) else null
         val decoder = when (codec) {
             VideoCodec.H264 -> hardwareDecoder ?: defaultFactory.createDecoder(info)
@@ -420,7 +434,6 @@ private class OpenNowVideoDecoderFactory(
             -> hardwareDecoder
             null -> defaultFactory.createDecoder(info)
         }
-        val exactRequestedFps = requestedFps().coerceAtLeast(1)
         val tuningKey = "${info.name.uppercase(Locale.US)}:$exactRequestedFps:$nativeLowLatencyDecoderEnabled"
         val tuningRejected = tuningKey in rejectedDecoderTuning
         val tuneDecoderPerformance = mediaCodecPerformanceTargetFps(exactRequestedFps) != null
@@ -443,7 +456,7 @@ private class OpenNowVideoDecoderFactory(
                     "reason=non-approved-hardware-decoder",
             )
         }
-        return if (decoder != null && tuneSelectedDecoder) {
+        val textureDecoder = if (decoder != null && tuneSelectedDecoder) {
             // Try the tuned decoder first; if the device rejects the tuning at
             // init, fall back to a freshly created untuned decoder wrapped with
             // tuningEnabled = false so startup leak cleanup stays active.
@@ -489,6 +502,33 @@ private class OpenNowVideoDecoderFactory(
         } else {
             decoder
         }
+        if (textureDecoder != null && codec != null && hardwareDecoder != null && directSdrEnabled()) {
+            val approvedName = hardwareDecoder.getImplementationName()
+            val surfaceDecoder = MediaCodecSurfaceVideoDecoder(
+                fps = exactRequestedFps,
+                surface = decoderSurface,
+                hdr = false,
+                maxQueuedBytes = maxSurfaceQueuedBytes(),
+            ) { width, height, rate ->
+                sdrSurfaceDecoderConfiguration(
+                    codec = codec,
+                    approvedDecoderName = approvedName,
+                    width = width,
+                    height = height,
+                    fps = rate,
+                    tunePerformance = tuneDecoderPerformance || nativeLowLatencyDecoderEnabled,
+                    lowLatency = nativeLowLatencyDecoderEnabled,
+                )
+            }
+            return SurfaceOrTextureVideoDecoder(
+                surfaceDecoder = surfaceDecoder,
+                textureDecoder = textureDecoder,
+                useSurface = directSdrEnabled,
+                surfaceFailure = { surfaceDecoder.failureReason },
+                requestTexture = requestTextureOutput,
+            )
+        }
+        return textureDecoder
     }
 
     override fun getSupportedCodecs(): Array<VideoCodecInfo> {
@@ -2584,6 +2624,9 @@ internal class SteamOverlayChordState {
 internal fun streamSharpnessShaderStrength(enabled: Boolean, amount: Float): Float =
     if (enabled) amount.coerceIn(0f, 1f) * STREAM_SHARPNESS_MAX_SHADER_STRENGTH else 0f
 
+internal fun streamSharpnessShaderActive(strength: Float): Boolean =
+    strength > 0.001f
+
 private const val STREAM_SHARPNESS_MAX_SHADER_STRENGTH = 0.28f
 
 internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
@@ -4007,7 +4050,7 @@ class NativeStreamClient(
     private var microphoneSource: AudioSource? = null
     private var microphoneTrack: AudioTrack? = null
     private var microphoneSender: RtpSender? = null
-    private var renderer: SurfaceViewRenderer? = null
+    private var renderer: StreamVideoSurfaceView? = null
     private var rendererSharpnessDrawer: StreamSharpnessGlDrawer? = null
     private var rendererSurfaceCallback: SurfaceHolder.Callback? = null
     @Volatile private var rendererSinkAttached = false
@@ -4156,14 +4199,25 @@ class NativeStreamClient(
                     sharedContext = eglBase.eglBaseContext,
                     nativeLowLatencyDecoderEnabled = lowLatencyEnabled,
                     requestedFps = { settings.fps },
+                    hdrEnabled = { settings.hdrEnabled },
+                    decoderSurface = { renderer?.decoderTarget },
+                    directSdrEnabled = { renderer?.prefersDirectSdr == true },
+                    requestTextureOutput = { reason -> renderer?.requestTextureOutput(reason) },
+                    maxSurfaceQueuedBytes = ::surfaceMaxQueuedBytes,
                 ),
             )
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .createPeerConnectionFactory()
     }
 
-    fun createRenderer(context: Context, settings: StreamSettings): SurfaceViewRenderer =
-        SurfaceViewRenderer(context).also {
+    fun createRenderer(context: Context, settings: StreamSettings): StreamVideoSurfaceView {
+        val hdr = settings.hdrEnabled && settings.codec == VideoCodec.H265
+        val preferDirectSdr = shouldPreferDirectSdrSurface(settings)
+        return StreamVideoSurfaceView(
+            context = context,
+            hdr = hdr,
+            preferDirectSdr = preferDirectSdr,
+        ).also {
             renderer?.let { oldRenderer ->
                 releaseRendererInternal(oldRenderer)
             }
@@ -4171,7 +4225,7 @@ class NativeStreamClient(
             val rendererEvents = object : RendererCommon.RendererEvents {
                 override fun onFirstFrameRendered() {
                     firstVideoFrameWatchdog.markRendered()
-                    NativeInputDiagnostics.add("video renderer first frame codec=${this@NativeStreamClient.settings.codec}")
+                    NativeInputDiagnostics.add("video renderer first frame codec=${this@NativeStreamClient.settings.codec} hdr=$hdr directSdr=$preferDirectSdr")
                     scope.launch { onFirstVideoFrameRendered() }
                 }
 
@@ -4183,21 +4237,27 @@ class NativeStreamClient(
                     }
                 }
             }
-            val sharpnessDrawer = StreamSharpnessGlDrawer().also { drawer ->
-                drawer.amount = streamSharpnessShaderStrength(
-                    settings.streamSharpeningEnabled,
-                    settings.streamSharpeningAmount,
-                )
+            val sharpnessDrawer = if (hdr) {
+                null
+            } else {
+                StreamSharpnessGlDrawer().also { drawer ->
+                    drawer.amount = streamSharpnessShaderStrength(
+                        settings.streamSharpeningEnabled,
+                        settings.streamSharpeningAmount,
+                    )
+                }
             }
             rendererSharpnessDrawer = sharpnessDrawer
-            it.init(eglBase.eglBaseContext, rendererEvents, EglBase.CONFIG_PLAIN, sharpnessDrawer)
+            it.init(
+                eglBase.eglBaseContext,
+                rendererEvents,
+                EglBase.CONFIG_PLAIN,
+                sharpnessDrawer,
+            )
             it.setEnableHardwareScaler(true)
             it.setMirror(false)
-            // Do not give SurfaceViewRenderer an opaque View background. Its decoded
-            // frames are presented by a separate Surface layer, so a normal View
-            // background can cover every rendered frame on physical devices. The
-            // Compose stream container already supplies the black pre-frame backdrop.
-            it.setStreamScaling()
+            // Keep the complete decoded frame inside the SurfaceView; View scale owns stretch.
+            it.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             renderer = it
             rendererSurfaceCallback = object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -4209,53 +4269,51 @@ class NativeStreamClient(
                 }
 
                 override fun surfaceDestroyed(holder: SurfaceHolder) {
-                    detachRendererSink(it)
+                    if (it.activeSurfaceView.holder === holder) {
+                        detachRendererSink(it)
+                    }
                 }
-            }.also(it.holder::addCallback)
+            }.also(it::addSurfaceCallback)
             attachRendererSinkIfAvailable(it)
         }
+    }
 
-    fun releaseRenderer(candidate: SurfaceViewRenderer) {
+    fun releaseRenderer(candidate: StreamVideoSurfaceView) {
         if (renderer !== candidate) return
         releaseRendererInternal(candidate)
         renderer = null
         rendererSharpnessDrawer = null
     }
 
-    private fun attachRendererSinkIfAvailable(candidate: SurfaceViewRenderer) {
+    private fun attachRendererSinkIfAvailable(candidate: StreamVideoSurfaceView) {
         if (renderer !== candidate || rendererSinkAttached || candidate.holder.surface?.isValid != true) return
         val track = videoTrack ?: return
         firstVideoFrameWatchdog.reset()
+        // Single-sink law: VideoTrack attaches only to StreamVideoSurfaceView, never directly to recorder.
+        candidate.setRecordingSink(streamRecorder)
         track.addSink(candidate)
         rendererSinkAttached = true
-        recordStreamDiagnostic("video renderer sink attached")
+        recordStreamDiagnostic("video renderer sink attached path=${candidate.activePath}")
     }
 
-    private fun detachRendererSink(candidate: SurfaceViewRenderer) {
+    private fun detachRendererSink(candidate: StreamVideoSurfaceView) {
         if (renderer !== candidate || !rendererSinkAttached) return
+        candidate.setRecordingSink(null)
         videoTrack?.removeSink(candidate)
         rendererSinkAttached = false
         recordStreamDiagnostic("video renderer sink detached surface=${candidate.holder.surface?.isValid == true}")
     }
 
-    private fun releaseRendererInternal(candidate: SurfaceViewRenderer) {
+    private fun releaseRendererInternal(candidate: StreamVideoSurfaceView) {
         prepareRendererForRelease(candidate)
         candidate.release()
     }
 
-    private fun prepareRendererForRelease(candidate: SurfaceViewRenderer) {
+    private fun prepareRendererForRelease(candidate: StreamVideoSurfaceView) {
         detachRendererSink(candidate)
-        rendererSurfaceCallback?.let(candidate.holder::removeCallback)
+        rendererSurfaceCallback?.let(candidate::removeSurfaceCallback)
         rendererSurfaceCallback = null
-        candidate.hideSurfaceBeforeRelease()
-    }
-
-    private fun SurfaceViewRenderer.hideSurfaceBeforeRelease() {
-        // SurfaceView frames are composited in a separate native layer. Hide that
-        // layer before tearing down WebRTC so a stale/pre-frame buffer cannot remain
-        // above the next Compose screen while SurfaceFlinger processes the detach.
-        alpha = 0f
-        visibility = View.GONE
+        candidate.prepareForRelease()
     }
 
     fun updateRendererSettings(settings: StreamSettings) {
@@ -4266,14 +4324,12 @@ class NativeStreamClient(
             streamSharpeningAmount = settings.streamSharpeningAmount,
             mouseScrollSensitivity = settings.mouseScrollSensitivity,
         )
-        rendererSharpnessDrawer?.amount = streamSharpnessShaderStrength(settings.streamSharpeningEnabled, settings.streamSharpeningAmount)
-        renderer?.setStreamScaling()
-    }
-
-    private fun SurfaceViewRenderer.setStreamScaling() {
-        // Keep the complete decoded frame inside the SurfaceView. Phone edge-to-edge
-        // presentation is applied by scaling the View itself, never by cropping video.
-        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        val strength = streamSharpnessShaderStrength(settings.streamSharpeningEnabled, settings.streamSharpeningAmount)
+        if (!this.settings.hdrEnabled && streamSharpnessShaderActive(strength)) {
+            renderer?.requestTextureOutput("sharpening needs texture frames")
+        }
+        rendererSharpnessDrawer?.amount = strength
+        renderer?.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
     }
 
     fun updateHapticsSettings(phoneFallbackEnabled: Boolean) {
@@ -4413,6 +4469,7 @@ class NativeStreamClient(
         val unavailableReason = when {
             videoTrack == null -> "no active video track"
             settings.hdrEnabled -> "HDR streams are not supported yet"
+            renderer?.supportsDirectRecording != true -> "active video surface does not support recording"
             size == null -> "no decoded frame size yet"
             else -> null
         }
@@ -4424,6 +4481,7 @@ class NativeStreamClient(
     internal fun startStreamRecording(outputUri: android.net.Uri): Boolean {
         if (streamRecorder != null) return false
         if (recordingPhase.value in setOf(StreamRecorderPhase.Starting, StreamRecorderPhase.Recording, StreamRecorderPhase.Finalizing)) return false
+        val activeRenderer = renderer ?: return false
         val track = videoTrack ?: return false
         if (!canStartStreamRecording()) return false
         val (width, height) = lastDecodedVideoSize ?: return false
@@ -4449,9 +4507,8 @@ class NativeStreamClient(
                         val finished = streamRecorder
                         if (expected == null || finished === expected) {
                             try {
-                                val targetTrack = recordingVideoTrack ?: track
-                                if (finished != null) {
-                                    runCatching { targetTrack.removeSink(finished) }
+                                if (finished != null && renderer != null) {
+                                    renderer?.setRecordingSink(null)
                                 }
                             } finally {
                                 recordingVideoTrack = null
@@ -4475,7 +4532,8 @@ class NativeStreamClient(
         }
         if (recordingPhase.value == StreamRecorderPhase.Failed) return false
         recordingVideoTrack = track
-        runCatching { track.addSink(recorder) }
+        // Single-sink law: route recording frames through StreamVideoSurfaceView (auto-fallback to GL).
+        activeRenderer.setRecordingSink(recorder)
         attachRecordingAudioSink()
         return true
     }
@@ -4484,15 +4542,10 @@ class NativeStreamClient(
     internal fun stopStreamRecording() {
         val recorder = streamRecorder ?: return
         streamRecorder = null
-        val targetTrack = recordingVideoTrack ?: videoTrack
         recordingVideoTrack = null
-        runCatching { targetTrack?.removeSink(recorder) }
+        renderer?.setRecordingSink(null)
         detachRecordingAudioSink()
         recordingPhase.value = StreamRecorderPhase.Finalizing
-        // Await finalization on a background thread (never main): stopAndAwaitFinished
-        // blocks up to 30s for the muxer/codecs to release cleanly.
-        // 1.0.83 (DSH P1#2): run on the independent finalize scope so a later
-        // scope.cancel() (finishRelease) cannot interrupt the mux.
         recordingFinalizeJob = recordingFinalizeScope.launch {
             recorder.stopAndAwaitFinished()
         }
@@ -4502,21 +4555,15 @@ class NativeStreamClient(
         val unavailableReason = when {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.N -> "screenshot needs Android 7.0 or newer"
             videoTrack == null -> "no active video track"
-            settings.hdrEnabled -> "HDR streams are not supported yet"
-            renderer?.holder?.surface?.isValid != true -> "no valid stream surface yet"
+            settings.hdrEnabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> "HDR screenshot needs Android 8.0 or newer"
+            renderer?.activeSurfaceView?.holder?.surface?.isValid != true -> "no valid stream surface yet"
             else -> null
         }
         if (unavailableReason != null) NativeInputDiagnostics.add("stream screenshot unavailable: $unavailableReason")
         return unavailableReason == null
     }
 
-    /**
-     * Captures the currently displayed stream frame as a PNG via PixelCopy and saves it
-     * into the given SAF folder. This reads the stream's own surface (not a phone
-     * screenshot) and is fully independent of stream recording, so it is safe to call
-     * while a recording is active. [onResult] is always invoked on the main thread.
-     */
-    private fun screenshotMaxPixels(): Long {
+    private fun isLowRamOr4Gb(): Boolean {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val isLowRam = am?.isLowRamDevice == true
         val totalMem = if (am != null) {
@@ -4524,8 +4571,23 @@ class NativeStreamClient(
         } else {
             null
         }
-        return StreamScreenshotSize.maxPixelsForTotalMemory(isLowRam, totalMem)
+        return StreamScreenshotSize.maxPixelsForTotalMemory(isLowRam, totalMem) ==
+            StreamScreenshotSize.LOW_RAM_MAX_PIXELS
     }
+
+    private fun surfaceMaxQueuedBytes(): Long =
+        if (isLowRamOr4Gb()) {
+            SurfaceDecoderQueuePolicy.LOW_RAM_MAX_QUEUED_BYTES
+        } else {
+            SurfaceDecoderQueuePolicy.MAX_QUEUED_BYTES
+        }
+
+    private fun screenshotMaxPixels(): Long =
+        if (isLowRamOr4Gb()) {
+            StreamScreenshotSize.LOW_RAM_MAX_PIXELS
+        } else {
+            StreamScreenshotSize.STANDARD_MAX_PIXELS
+        }
 
     internal fun captureScreenshot(folderUri: String, fileName: String, onResult: (Boolean) -> Unit) {
         val mainHandler = Handler(Looper.getMainLooper())
@@ -4537,7 +4599,7 @@ class NativeStreamClient(
             finish(false)
             return
         }
-        val surfaceView = renderer
+        val surfaceView = renderer?.activeSurfaceView
         val surface = surfaceView?.holder?.surface
         val width = surfaceView?.width ?: 0
         val height = surfaceView?.height ?: 0
@@ -4610,7 +4672,7 @@ class NativeStreamClient(
             finish(null)
             return
         }
-        val surfaceView = renderer
+        val surfaceView = renderer?.activeSurfaceView
         val surface = surfaceView?.holder?.surface
         val width = surfaceView?.width ?: 0
         val height = surfaceView?.height ?: 0
@@ -5505,8 +5567,8 @@ class NativeStreamClient(
         // 1.0.123: detach the stream recorder + recording audio sink before the native
         // tracks die — reconnects during an active recording otherwise left the recorder
         // holding references to disposed native tracks (JNI failure on later callbacks).
-        streamRecorder?.let { activeRecorder ->
-            runCatching { (recordingVideoTrack ?: videoTrack)?.removeSink(activeRecorder) }
+        streamRecorder?.let {
+            renderer?.setRecordingSink(null)
         }
         recordingVideoTrack = null
         detachRecordingAudioSink()
@@ -6343,15 +6405,10 @@ class NativeStreamClient(
             renderer?.let(::attachRendererSinkIfAvailable)
             return
         }
-        // Keep an in-progress recording attached to the live video track.
+        // Keep an in-progress recording routed through the single StreamVideoSurfaceView sink.
         val activeRecorder = streamRecorder
-        if (activeRecorder != null) {
-            val previousRecordingTrack = recordingVideoTrack ?: currentTrack
-            if (previousRecordingTrack != null) {
-                runCatching { previousRecordingTrack.removeSink(activeRecorder) }
-            }
-        }
         if (rendererSinkAttached) {
+            renderer?.setRecordingSink(null)
             runCatching { currentTrack?.removeSink(renderer) }
             rendererSinkAttached = false
         }
@@ -6359,7 +6416,7 @@ class NativeStreamClient(
         runCatching { track.setEnabled(true) }
         if (activeRecorder != null) {
             recordingVideoTrack = track
-            runCatching { track.addSink(activeRecorder) }
+            renderer?.setRecordingSink(activeRecorder)
         }
         renderer?.let(::attachRendererSinkIfAvailable)
         recordStreamDiagnostic("video track attached id=${track.id()} state=${runCatching { track.state()?.name }.getOrNull() ?: "unknown"} renderer=${renderer != null} sink=$rendererSinkAttached")

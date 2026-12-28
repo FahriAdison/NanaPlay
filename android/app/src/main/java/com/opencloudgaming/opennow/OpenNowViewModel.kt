@@ -2205,7 +2205,9 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val requestedSettings = oneSessionSettingsOverride ?: streamSettingsBeforeDeviceAdjustment(game.id)
-            val settings = requestedSettings.adjustedForDevice(state.value.codecReport)
+            val settings = requestedSettings
+                .adjustedForDevice(state.value.codecReport)
+                .withHdrDeviceSupport(getApplication())
             prepareSessionReport(
                 gameTitle = game.title,
                 selectedSettings = state.value.settings.streamSettingsFor(game.id),
@@ -2572,12 +2574,19 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
 
     private fun markSessionReadyForNativeStream(readySession: SessionInfo, settings: StreamSettings) {
         val anchoredSession = readySession.withSessionTimerAnchor()
+        val effectiveSettings = settings.forNegotiatedHdr(anchoredSession)
+        if (effectiveSettings != settings) {
+            recordDebugEvent(
+                "stream",
+                "HDR downgraded after server negotiation requested=${settings.debugSummary()} effective=${effectiveSettings.debugSummary()}",
+            )
+        }
         if (streamReportLaunchProfile == null) {
             prepareSessionReport(
                 gameTitle = state.value.streamGame?.title.orEmpty(),
                 selectedSettings = state.value.settings.stream,
-                eligibleSettings = settings,
-                initialSettings = settings,
+                eligibleSettings = effectiveSettings,
+                initialSettings = effectiveSettings,
             )
         }
         recordDebugEvent("stream", "Session ready for native stream ${anchoredSession.debugSummary()}")
@@ -2586,7 +2595,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         _state.update {
             it.copy(
                 streamSession = anchoredSession,
-                activeStreamSettings = settings,
+                activeStreamSettings = effectiveSettings,
                 streamStatus = "connecting",
                 launchPhase = "Connecting stream",
                 streamLaunchMinimized = false,
@@ -3796,13 +3805,14 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             }.onSuccess { readySession ->
                 if (readySession == null || !readySession.isReadyForStream()) return@onSuccess
                 val anchoredSession = readySession.withSessionTimerAnchor()
+                val negotiatedSettings = currentSettings.forNegotiatedHdr(anchoredSession)
                 recordDebugEvent("recovery", "Recovery claim ready ${anchoredSession.debugSummary()}")
                 openNowApplication.releaseCachedArtworkForStream()
                 _state.update {
                     it.copy(
                         streamSession = anchoredSession,
                         activeSession = anchoredSession.toActiveRecoverySession(active),
-                        activeStreamSettings = currentSettings,
+                        activeStreamSettings = negotiatedSettings,
                         streamStatus = "connecting",
                         launchPhase = "Reconnecting stream",
                         streamLaunchMinimized = false,

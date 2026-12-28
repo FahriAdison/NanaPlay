@@ -165,6 +165,13 @@ internal fun sessionWarningThresholdCrossed(previousRemainingSeconds: Int?, rema
         .minOrNull()
 }
 
+@Serializable
+enum class StreamVideoOutput {
+    Default,
+    MediaCodecSurface,
+    WebRtcTexture,
+}
+
 data class HdrDisplayProfile(
     val maxLuminance: Float,
     val minLuminance: Float,
@@ -182,6 +189,7 @@ data class StreamSettings(
     val hdrEnabled: Boolean = false,
     @Transient
     val hdrDisplay: HdrDisplayProfile? = null,
+    val videoOutput: StreamVideoOutput = StreamVideoOutput.Default,
     val region: String = "",
     val keyboardLayout: String = "en-US",
     val gameLanguage: String = "en_US",
@@ -805,7 +813,7 @@ internal fun monthlyHoursRemainingFor(subscriptionInfo: SubscriptionInfo?, fallb
 }
 
 internal fun StreamSettings.withHdrAllowed(subscriptionInfo: SubscriptionInfo?, fallbackMembershipTier: String?): StreamSettings =
-    if (hdrEnabled && !hasHdrStreamingPlan(subscriptionInfo, fallbackMembershipTier)) copy(hdrEnabled = false).withCodecColorCompatibility() else withCodecColorCompatibility()
+    if (hdrEnabled && !hasHdrStreamingPlan(subscriptionInfo, fallbackMembershipTier)) copy(hdrEnabled = false, hdrDisplay = null).withCodecColorCompatibility() else withCodecColorCompatibility()
 
 internal fun VideoCodec.availableForAndroidSettings(): Boolean =
     true
@@ -835,7 +843,11 @@ internal fun StreamSettings.withCodecColorCompatibility(): StreamSettings {
     return if (compatibleColor == colorQuality && compatibleHdr == hdrEnabled) {
         this
     } else {
-        copy(colorQuality = compatibleColor, hdrEnabled = compatibleHdr)
+        copy(
+            colorQuality = compatibleColor,
+            hdrEnabled = compatibleHdr,
+            hdrDisplay = if (compatibleHdr) hdrDisplay else null,
+        )
     }
 }
 
@@ -1922,6 +1934,7 @@ internal fun StreamSettings.androidSafeVideoFallback(): StreamSettings =
         codec = VideoCodec.H264,
         colorQuality = ColorQuality.EightBit420,
         hdrEnabled = false,
+        hdrDisplay = null,
         enableCloudGsync = false,
         streamSharpeningEnabled = false,
     )

@@ -60,7 +60,6 @@ internal class AndroidStreamRecorder(
         private const val DEFAULT_SAMPLE_RATE = 48_000
         private const val DEFAULT_CHANNELS = 2
         private const val DEFAULT_BITS_PER_SAMPLE = 16
-        private const val VIDEO_QUEUE_CAPACITY = 4
         private const val AUDIO_QUEUE_CAPACITY = 64
         private const val AUDIO_INPUTS_PER_TICK = 8
         private const val PENDING_SAMPLE_CAPACITY = 128
@@ -103,7 +102,7 @@ internal class AndroidStreamRecorder(
     )
 
     private val inputGate = Any()
-    private val frameQueue = ArrayBlockingQueue<QueuedVideo>(VIDEO_QUEUE_CAPACITY)
+    private val videoSlot = RecordingVideoSlot<QueuedVideo>()
     private val audioQueue = ArrayBlockingQueue<QueuedAudio>(AUDIO_QUEUE_CAPACITY)
     private val started = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
@@ -159,22 +158,15 @@ internal class AndroidStreamRecorder(
         // Capture the same elapsedRealtimeNanos domain used by queueAudio(), rather than the
         // transport timestamp carried by VideoFrame.
         val receivedPtsNs = SystemClock.elapsedRealtimeNanos()
-        synchronized(inputGate) {
+        val accepted = synchronized(inputGate) {
             if (!acceptingInput) return
-            frame.retain()
-            val queued = QueuedVideo(frame, receivedPtsNs)
-            if (!frameQueue.offer(queued)) {
-                if (!frameQueue.offer(queued)) {
-                    frameQueue.poll()?.let { dropped ->
-                        videoDroppedFrames.incrementAndGet()
-                        dropped.frame.release()
-                    }
-                    if (!frameQueue.offer(queued)) {
-                        videoDroppedFrames.incrementAndGet()
-                        queued.frame.release()
-                    }
-                }
+            videoSlot.accept {
+                frame.retain()
+                QueuedVideo(frame, receivedPtsNs)
             }
+        }
+        if (!accepted) {
+            videoDroppedFrames.incrementAndGet()
         }
     }
 
@@ -304,7 +296,10 @@ internal class AndroidStreamRecorder(
         if (!started.compareAndSet(false, true)) return false
         timelineOriginNs = SystemClock.elapsedRealtimeNanos()
         audioCadence = RecordingAudioCadence(timelineOriginNs, DEFAULT_SAMPLE_RATE)
-        synchronized(inputGate) { acceptingInput = true }
+        synchronized(inputGate) {
+            acceptingInput = true
+            videoSlot.start()
+        }
         report(StreamRecorderPhase.Starting, null)
         val thread = Thread(::runWorker, "NanaPlay-stream-recorder")
         thread.isDaemon = true
@@ -332,6 +327,7 @@ internal class AndroidStreamRecorder(
         if (!started.get()) return
         synchronized(inputGate) {
             acceptingInput = false
+            videoSlot.stopAccepting()
             if (!stopRequested.compareAndSet(false, true)) return
         }
         val worker = workerThread
@@ -527,7 +523,10 @@ internal class AndroidStreamRecorder(
                 progress = true
             }
 
-            val queuedFrame = frameQueue.poll()
+            if (!finalizing) {
+                videoSlot.requestFrame()
+            }
+            val queuedFrame = videoSlot.poll()
             if (queuedFrame != null) {
                 try {
                     renderFrame(queuedFrame.frame, queuedFrame.ptsNs)
@@ -537,7 +536,7 @@ internal class AndroidStreamRecorder(
                 progress = true
             }
 
-            if (finalizing && frameQueue.isEmpty() && !videoInputEos) {
+            if (finalizing && videoSlot.isEmpty() && !videoInputEos) {
                 videoEncoder!!.signalEndOfInputStream()
                 videoInputEos = true
                 progress = true
@@ -792,10 +791,9 @@ internal class AndroidStreamRecorder(
 
     private fun releaseResources() {
         if (!resourcesReleased.compareAndSet(false, true)) return
-        synchronized(inputGate) { acceptingInput = false }
-        while (true) {
-            val queued = frameQueue.poll() ?: break
-            queued.frame.release()
+        synchronized(inputGate) {
+            acceptingInput = false
+            videoSlot.drain()?.frame?.release()
         }
         audioQueue.clear()
         pendingVideoSamples.clear()

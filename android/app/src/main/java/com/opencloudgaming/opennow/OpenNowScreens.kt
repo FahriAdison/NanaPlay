@@ -3674,6 +3674,7 @@ private fun ActiveSessionResumeCard(
                     .width(44.dp)
                     .height(58.dp)
                     .clip(RoundedCornerShape(10.dp)),
+                thumbnailSize = 180,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(R.string.osd_resume_cloud_session), color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4109,6 +4110,7 @@ private fun GameGrid(
     }
     val scale = settings.posterSizeScale.coerceIn(MIN_GAME_CARD_SCALE, MAX_GAME_CARD_SCALE)
     val compact = settings.compactGameCards
+    val favoriteSet = remember(favoriteIds) { favoriteIds.toSet() }
     val landscapeLayout = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val physicalControllerConnected = rememberPhysicalControllerConnected(enabled = landscapeLayout && !tvProfile)
     val controllerActionMode = landscapeLayout && !tvProfile && physicalControllerConnected
@@ -4126,7 +4128,7 @@ private fun GameGrid(
                 gridItems(games, key = { it.id }) { game ->
                     GameCard(
                         game = game,
-                        favorite = game.id in favoriteIds,
+                        favorite = game.id in favoriteSet,
                         tvProfile = tvProfile,
                         expressiveUi = settings.expressiveUi,
                         controllerBackgroundAnimations = settings.controllerBackgroundAnimations,
@@ -4197,6 +4199,7 @@ private fun StoreGameGrid(
     }
     val scale = settings.posterSizeScale.coerceIn(MIN_GAME_CARD_SCALE, MAX_GAME_CARD_SCALE)
     val compact = settings.compactGameCards
+    val favoriteSet = remember(favoriteIds) { favoriteIds.toSet() }
     val landscapeLayout = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val physicalControllerConnected = rememberPhysicalControllerConnected(enabled = landscapeLayout && !tvProfile)
     val controllerActionMode = landscapeLayout && !tvProfile && physicalControllerConnected
@@ -4254,7 +4257,7 @@ private fun StoreGameGrid(
                 gridItems(games, key = { it.id }) { game ->
                     GameCard(
                         game = game,
-                        favorite = game.id in favoriteIds,
+                        favorite = game.id in favoriteSet,
                         tvProfile = tvProfile,
                         expressiveUi = settings.expressiveUi,
                         controllerBackgroundAnimations = settings.controllerBackgroundAnimations,
@@ -4722,6 +4725,7 @@ private fun StoreRailSection(
     onChooseStore: (GameInfo) -> Unit,
 ) {
     val landscapeLayout = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val favoriteSet = remember(favoriteIds) { favoriteIds.toSet() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm)) {
         SectionHeader(title = title)
         // The row breaks out of the grid's edge padding and re-applies it as content padding, so
@@ -4750,7 +4754,7 @@ private fun StoreRailSection(
                     items(games, key = { storeRailGameKey(it) }) { game ->
                         StoreRailGameCard(
                             game = game,
-                            favorite = game.id in favoriteIds,
+                            favorite = game.id in favoriteSet,
                             tvProfile = tvProfile,
                             expressiveUi = settings.expressiveUi,
                             controllerBackgroundAnimations = settings.controllerBackgroundAnimations,
@@ -7060,7 +7064,8 @@ private fun gameMatchesSearch(game: GameInfo, query: String): Boolean {
 }
 
 private fun favoriteOrderedGames(games: List<GameInfo>, favoriteIds: List<String>): List<GameInfo> {
-    val favorites = games.filter { it.id in favoriteIds }
+    val favoriteSet = favoriteIds.toSet()
+    val favorites = games.filter { it.id in favoriteSet }
     return if (favorites.isNotEmpty()) favorites + games.filterNot { it.id in favoriteIds } else games
 }
 
@@ -7383,6 +7388,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     var streamGuideStep by remember(session?.sessionId) { mutableStateOf(StreamGuideStep.OpenControls) }
     var statsVisible by remember(state.settings.showStatsOnLaunch) { mutableStateOf(state.settings.showStatsOnLaunch) }
     var streamStats by remember { mutableStateOf(StreamRuntimeStats()) }
+    val decodedResolution by remember { derivedStateOf { streamStats.resolution } }
     var videoTransportFallbackReason by remember { mutableStateOf<String?>(null) }
     var controllerMouseAssistEnabled by remember(session?.sessionId) { mutableStateOf(false) }
     var controllerMouseEmulationEnabled by remember(session?.sessionId) { mutableStateOf(state.settings.controllerMouseEmulation) }
@@ -7930,7 +7936,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
     val activeStreamMode = activeStreamModeStatus(
         requestedSettings = requestedStreamSettings,
         transportSettings = launchStreamSettings,
-        decodedResolution = streamStats.resolution,
+        decodedResolution = decodedResolution,
         serverNegotiatedResolution = session?.monitorSnapshot?.returnedResolution
             ?: session?.negotiatedStreamProfile?.resolution,
         serverFinalSelectedResolution = session?.monitorSnapshot?.finalSelectedResolution,
@@ -7970,7 +7976,7 @@ private fun StreamScreen(state: OpenNowUiState, viewModel: OpenNowViewModel) {
                 client = client,
                 settings = streamSettings,
                 androidTouch = state.settings.androidTouch,
-                decodedResolution = streamStats.resolution,
+                decodedResolution = decodedResolution,
                 serverNegotiatedResolution = session.negotiatedStreamProfile?.resolution,
                 hideExternalMousePointer = externalMousePassthroughActive,
                 streamStreaming = streamState == "Streaming",
@@ -11995,16 +12001,16 @@ private fun StreamStatsMetricItems(
         val fps = streamStats.fps
         val gameFps = streamStats.gameFps
         StreamStatsText(
-            value = "FPS ${fps ?: targetFps}",
+            value = "FPS ${fps ?: NO_STAT_VALUE}",
             modifier = itemModifier,
             quality = fps?.let { StreamQuality.frameRate(it.toDouble(), targetFps) },
-            contentDescription = stringResource(R.string.stream_stats_cd_fps, fps ?: targetFps),
+            contentDescription = fps?.let { stringResource(R.string.stream_stats_cd_fps, it) },
         )
         StreamStatsText(
-            value = "Game ${gameFps ?: targetFps}",
+            value = "Game ${gameFps ?: NO_STAT_VALUE}",
             modifier = itemModifier,
             quality = gameFps?.let { StreamQuality.frameRate(it.toDouble(), targetFps) },
-            contentDescription = "Game FPS: ${gameFps ?: targetFps}",
+            contentDescription = gameFps?.let { "Game FPS: $it" },
         )
     }
     if (metrics.ping) {
@@ -13341,6 +13347,7 @@ private fun QueueStatusPanel(
                     .width(154.dp)
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(14.dp)),
+                thumbnailSize = 360,
             )
             Spacer(Modifier.height(12.dp))
             Text(

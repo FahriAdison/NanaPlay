@@ -150,11 +150,11 @@ internal fun ConsoleModeScreen(
         else -> ""
     }
     val favoriteIds = state.settings.favoriteGameIds
+    val favoriteSet = remember(favoriteIds) { favoriteIds.toSet() }
 
-    val orderedGames = remember(rawGames, favoriteIds, page) {
+    val orderedGames = remember(rawGames, favoriteSet, page) {
         if (page == AppPage.Library) {
-            val fav = favoriteIds.toSet()
-            rawGames.sortedWith(compareBy({ it.id !in fav }, { it.title.lowercase() }))
+            rawGames.sortedWith(compareBy({ it.id !in favoriteSet }, { it.title.lowercase() }))
         } else {
             rawGames
         }
@@ -312,12 +312,13 @@ internal fun ConsoleModeScreen(
 
         // Full-bleed background: focused game's banner art, crossfading between games.
         // Kept short (250ms) so browsing feels snappy on mid-range phones.
+        val gamesById = remember(games) { games.associateBy { it.id } }
         Crossfade(
             targetState = selectedGame?.id,
             animationSpec = tween(250),
             modifier = Modifier.fillMaxSize(),
         ) { gameId ->
-            val game = games.firstOrNull { it.id == gameId }
+            val game = gamesById[gameId]
             val bgUrl = game?.let(::consoleBackgroundUrl)
             if (bgUrl != null) {
                 // 1.0.58: blurred-fill — blurred/darkened copy fills the screen
@@ -325,12 +326,15 @@ internal fun ConsoleModeScreen(
                 Box(Modifier.fillMaxSize()) {
                     // Decode a small thumbnail for the blurred fill — after a 24dp blur
                     // the result is visually identical but uses a fraction of the GPU memory.
-                    AsyncImage(
-                        model = coil3.request.ImageRequest.Builder(context)
+                    val bgBlurRequest = remember(bgUrl) {
+                        ImageRequest.Builder(context)
                             .data(bgUrl)
                             .size(240, 135)
-                            .scale(coil3.size.Scale.FILL)
-                            .build(),
+                            .scale(Scale.FILL)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = bgBlurRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -459,7 +463,7 @@ internal fun ConsoleModeScreen(
                 selectedGame?.let { game ->
                     ConsoleSelectedGamePanel(
                         game = game,
-                        isFavorite = game.id in favoriteIds,
+                        isFavorite = game.id in favoriteSet,
                         compact = isLandscape,
                         onPlay = { viewModel.play(game) },
                         onToggleFavorite = { viewModel.updateFavorites(game.id) },

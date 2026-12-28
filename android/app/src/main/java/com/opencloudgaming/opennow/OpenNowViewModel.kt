@@ -89,6 +89,7 @@ private const val SESSION_REPORT_NETWORK_SAMPLE_INTERVAL_MS = 5_000L
 private const val THERMAL_WARNING_TRIGGER_BATTERY_TEMP_C = 45.0f
 private const val THERMAL_WARNING_CLEAR_BATTERY_TEMP_C = 42.0f
 private const val THERMAL_WARNING_CONSECUTIVE_TICKS = 2
+private const val THERMAL_WARNING_SAMPLE_INTERVAL_MS = 8_000L
 
 private data class DebugLogEvent(
     val timestampMs: Long,
@@ -249,7 +250,7 @@ internal fun OpenNowUiState.isNativeStreamReady(): Boolean =
 class OpenNowViewModel(application: Application) : AndroidViewModel(application) {
     private val openNowApplication = application as OpenNowApplication
     private val http: OkHttpClient = openNowApplication.httpClient
-    private val settingsStore = SettingsStore(application)
+    private val settingsStore = openNowApplication.settingsStore
     private val sessionTimerAnchorStore = SessionTimerAnchorStore(application)
     private val authStore = openNowApplication.authStore
     private val authRepository = openNowApplication.authRepository
@@ -283,6 +284,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     private var streamReportLaunchProfile: StreamReportLaunchProfile? = null
     private var streamSessionReportAccumulator: StreamSessionReportAccumulator? = null
     private var lastSessionReportNetworkSampleAtMs: Long = 0L
+    private var lastThermalWarningCheckAtMs: Long = 0L
     private var sessionReportFinalizedForStop: Boolean = false
     private var deviceRecommendation: AndroidDeviceRecommendation? = null
     private val settingsDiagnosticTapTracker = RapidTapTracker()
@@ -2558,6 +2560,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         )
         streamSessionReportAccumulator = null
         lastSessionReportNetworkSampleAtMs = 0L
+        lastThermalWarningCheckAtMs = 0L
         sessionReportFinalizedForStop = false
     }
 
@@ -2574,6 +2577,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         ).also { streamReportLaunchProfile = it }
         streamSessionReportAccumulator = StreamSessionReportAccumulator(profile, startedAtMs = nowMs)
         lastSessionReportNetworkSampleAtMs = 0L
+        lastThermalWarningCheckAtMs = 0L
     }
 
     private fun finishSessionReport(nowMs: Long = System.currentTimeMillis()): SessionReport? {
@@ -2591,6 +2595,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
         streamSessionReportAccumulator = null
         streamReportLaunchProfile = null
         lastSessionReportNetworkSampleAtMs = 0L
+        lastThermalWarningCheckAtMs = 0L
         return report
     }
 
@@ -3369,7 +3374,12 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
             sessionId = state.value.streamSession?.sessionId,
             stats = stats,
         )
-        if (state.value.streamStatus == "streaming" && state.value.streamSession != null) {
+        if (
+            state.value.streamStatus == "streaming" &&
+            state.value.streamSession != null &&
+            now - lastThermalWarningCheckAtMs >= THERMAL_WARNING_SAMPLE_INTERVAL_MS
+        ) {
+            lastThermalWarningCheckAtMs = now
             evaluateThermalWarning()
         }
         if (now - lastRuntimeStatsEventAtMs >= STREAM_RUNTIME_STATS_EVENT_INTERVAL_MS) {
@@ -3382,7 +3392,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun evaluateThermalWarning() {
-        val diagnostics = AndroidRuntimeDiagnostics.snapshot(getApplication())
+        val diagnostics = AndroidRuntimeDiagnostics.thermalAndBatterySnapshot(getApplication())
         val thermalStatus = diagnostics.thermalStatus
         val batteryTempC = diagnostics.batteryTemperatureC
 

@@ -69,6 +69,8 @@ internal class StreamSessionReportAccumulator(
     private var jitterTotal = 0.0
     private var fpsCount = 0
     private var fpsTotal = 0L
+    private var receivedFpsCount = 0
+    private var receivedFpsTotal = 0L
     private var decodeCount = 0
     private var decodeTotal = 0.0
     private var packetLossSampleCount = 0
@@ -105,9 +107,13 @@ internal class StreamSessionReportAccumulator(
             jitterCount += 1
             jitterTotal += value
         }
-        stats.fps?.takeIf { it > 0 }?.let { value ->
+        stats.fps?.takeIf { it >= 0 }?.let { value ->
             fpsCount += 1
             fpsTotal += value
+        }
+        stats.receivedFps?.takeIf { it >= 0 }?.let { value ->
+            receivedFpsCount += 1
+            receivedFpsTotal += value
         }
         stats.decodeMs?.takeIf { it >= 0.0 }?.let { value ->
             decodeCount += 1
@@ -148,6 +154,7 @@ internal class StreamSessionReportAccumulator(
         val averageBitrateKbps = averageLong(bitrateTotal, bitrateCount)?.roundToInt()
         val averageJitterMs = averageDouble(jitterTotal, jitterCount)
         val averageFps = averageLong(fpsTotal, fpsCount)
+        val averageReceivedFps = averageLong(receivedFpsTotal, receivedFpsCount)
         val averageDecodeMs = averageDouble(decodeTotal, decodeCount)
         val packetLossPct = if (hasPacketDeltas && packetsLost + packetsReceived > 0L) {
             packetsLost.toDouble() / (packetsLost + packetsReceived).toDouble() * 100.0
@@ -181,6 +188,7 @@ internal class StreamSessionReportAccumulator(
             packetLossPct = packetLossPct,
             averageJitterMs = averageJitterMs,
             averageFps = averageFps,
+            averageReceivedFps = averageReceivedFps,
             averageDecodeMs = averageDecodeMs,
             targetFps = launchProfile.initialSettings.fps,
             targetBitrateMbps = launchProfile.initialSettings.maxBitrateMbps,
@@ -442,6 +450,7 @@ internal fun buildSessionRecommendations(
     wifiBand: AndroidWifiBand,
     estimatedLinkDownstreamKbps: Int?,
     lowestNetworkBars: Int?,
+    averageReceivedFps: Double? = null,
 ): List<SessionReportFinding> = buildList {
     when {
         networkKind == AndroidNetworkKind.Wifi && wifiBand == AndroidWifiBand.TwoPointFourGhz -> add(
@@ -508,7 +517,9 @@ internal fun buildSessionRecommendations(
         )
     }
     val frameBudgetMs = 1000.0 / targetFps.coerceAtLeast(1)
+    val networkDeliveredEnoughFrames = averageReceivedFps == null || averageReceivedFps >= targetFps * 0.85
     if (
+        networkDeliveredEnoughFrames &&
         (averageFps != null && averageFps < targetFps * 0.85) &&
         (averageDecodeMs ?: 0.0) > frameBudgetMs * 0.85
     ) {

@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -34,6 +35,14 @@ private const val STREAM_SERVICE_EXTRA_TITLE = "title"
 private const val STREAM_SERVICE_EXTRA_SHUTDOWN_REQUEST = "shutdown_request"
 private const val STREAM_SERVICE_TAG = "NanaPlayStreamService"
 private const val STREAM_TASK_REMOVAL_TIMEOUT_MS = 15_000L
+
+private val streamChannelLock = Any()
+@Volatile private var streamChannelPrepared = false
+private val streamChannelExecutor by lazy {
+    Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "NanaPlayStreamChannel").apply { isDaemon = true }
+    }
+}
 
 internal fun shouldKeepAndroidStreamAlive(state: OpenNowUiState): Boolean =
     state.page == AppPage.Stream &&
@@ -62,6 +71,10 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
     private var activeShutdownRequestJson: String? = null
     private var cancellationApplied = false
 
+    init {
+        prepareStreamNotificationChannelAsync(appContext)
+    }
+
     fun update(state: OpenNowUiState, allowForegroundServiceStart: Boolean = true) {
         if (!shouldKeepAndroidStreamAlive(state)) {
             cancel()
@@ -86,6 +99,7 @@ class AndroidStreamKeepAliveNotifier(context: Context) {
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                prepareStreamNotificationChannelAsync(appContext)
                 appContext.startForegroundService(intent)
             } else {
                 appContext.startService(intent)
@@ -251,19 +265,32 @@ class AndroidStreamKeepAliveService : Service() {
     }
 }
 
-private fun ensureStreamNotificationChannel(context: Context) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-    val notificationManager = context.applicationContext.getSystemService(NotificationManager::class.java)
-    val channel = NotificationChannel(
-        STREAM_CHANNEL_ID,
-        context.getString(R.string.notif_stream_channel_name),
-        NotificationManager.IMPORTANCE_LOW,
-    ).apply {
-        description = context.getString(R.string.notif_stream_channel_desc)
-        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        setShowBadge(false)
+private fun prepareStreamNotificationChannelAsync(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || streamChannelPrepared) return
+    val appContext = context.applicationContext
+    runCatching {
+        streamChannelExecutor.execute { ensureStreamNotificationChannel(appContext) }
     }
-    notificationManager.createNotificationChannel(channel)
+}
+
+private fun ensureStreamNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || streamChannelPrepared) return
+    synchronized(streamChannelLock) {
+        if (streamChannelPrepared) return
+        val appContext = context.applicationContext
+        val notificationManager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            STREAM_CHANNEL_ID,
+            appContext.getString(R.string.notif_stream_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = appContext.getString(R.string.notif_stream_channel_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(false)
+        }
+        notificationManager.createNotificationChannel(channel)
+        streamChannelPrepared = true
+    }
 }
 
 private fun buildStreamNotification(context: Context, title: String): Notification {

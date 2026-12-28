@@ -95,6 +95,17 @@ internal object AndroidRuntimeDiagnostics {
         )
     }
 
+    fun thermalAndBatterySnapshot(context: Context): AndroidRuntimeDiagnosticsSnapshot {
+        val appContext = context.applicationContext
+        val battery = readBattery(appContext)
+        return AndroidRuntimeDiagnosticsSnapshot(
+            batteryPercent = battery.percent,
+            batteryCharging = battery.charging,
+            batteryTemperatureC = battery.temperatureC,
+            thermalStatus = readThermalStatus(appContext),
+        )
+    }
+
     private fun readBattery(context: Context): BatteryDiagnostics {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)

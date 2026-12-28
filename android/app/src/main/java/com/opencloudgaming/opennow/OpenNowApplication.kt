@@ -25,6 +25,7 @@ class OpenNowApplication : Application(), SingletonImageLoader.Factory {
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var artworkImageLoader: ImageLoader? = null
     internal val httpClient by lazy(::defaultHttpClient)
+    internal val settingsStore by lazy { SettingsStore(this) }
     internal val authStore by lazy { AuthStore(this) }
     internal val authRepository by lazy { GfnAuthRepository(this, authStore, httpClient) }
     internal val localTvConnector by lazy { LocalTvConnector() }
@@ -49,13 +50,15 @@ class OpenNowApplication : Application(), SingletonImageLoader.Factory {
         startupScope.launch {
             // Warm up SettingsStore and AuthStore off the main thread (XML parse +
             // Keystore/EncryptedSharedPreferences IPC + PackageManager check).
-            val settings = SettingsStore(this@OpenNowApplication).settings.value
+            val settings = settingsStore.settings.value
             runCatching { authStore.state.value }
             if (isTelevisionDevice()) {
                 delay(TV_BACKGROUND_SERVICE_START_DELAY_MS)
             }
+            // Schedule WorkManager on IO to avoid SQLite/Room init on the Main thread.
+            runCatching { AndroidAuthRefreshScheduler.schedule(this@OpenNowApplication) }
             withContext(Dispatchers.Main) {
-                initializeBackgroundServices(settings)
+                OpenNowAnalytics.setup(this@OpenNowApplication, settings)
             }
         }
     }
@@ -91,11 +94,6 @@ class OpenNowApplication : Application(), SingletonImageLoader.Factory {
     override fun onTerminate() {
         localTvConnector.close()
         super.onTerminate()
-    }
-
-    private fun initializeBackgroundServices(settings: AppSettings) {
-        OpenNowAnalytics.setup(this, settings)
-        AndroidAuthRefreshScheduler.schedule(this)
     }
 
     private fun isTelevisionDevice(): Boolean =

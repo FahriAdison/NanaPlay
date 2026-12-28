@@ -4077,8 +4077,8 @@ class NativeStreamClient(
     private data class StreamStatsSample(
         val atMs: Double,
         val bytesReceived: Long,
-        val framesReceived: Long,
-        val framesDecoded: Long,
+        val framesReceived: Long?,
+        val framesDecoded: Long?,
         val totalDecodeTime: Double,
         val packetsLost: Long,
         val packetsReceived: Long,
@@ -6588,21 +6588,22 @@ class NativeStreamClient(
         } else {
             null
         }
-        val derivedFps = if (previous != null && framesDecoded != null && elapsedSeconds != null) {
-            ((framesDecoded - previous.framesDecoded).coerceAtLeast(0) / elapsedSeconds).roundToInt()
-        } else {
-            null
-        }
-        val receivedFps = if (previous != null && framesReceived != null && elapsedSeconds != null) {
-            ((framesReceived - previous.framesReceived).coerceAtLeast(0) / elapsedSeconds).roundToInt()
-        } else {
-            null
-        }
+        val derivedFps = StreamFrameRate.derivedFps(
+            previousCount = previous?.framesDecoded,
+            currentCount = framesDecoded,
+            elapsedSeconds = elapsedSeconds,
+        )
+        val receivedFps = StreamFrameRate.derivedFps(
+            previousCount = previous?.framesReceived,
+            currentCount = framesReceived,
+            elapsedSeconds = elapsedSeconds,
+        )
 
-        val decodeMs = if (previous != null && framesDecoded != null && framesDecoded > previous.framesDecoded) {
+        val previousDecoded = previous?.framesDecoded
+        val decodeMs = if (previous != null && previousDecoded != null && framesDecoded != null && framesDecoded > previousDecoded) {
             val deltaDecodeTime = totalDecodeTime - previous.totalDecodeTime
-            val deltaFrames = framesDecoded - previous.framesDecoded
-            if (deltaFrames > 0) {
+            val deltaFrames = framesDecoded - previousDecoded
+            if (deltaFrames > 0 && deltaDecodeTime >= 0.0) {
                 (deltaDecodeTime / deltaFrames * 1000.0).coerceIn(0.1, 50.0)
             } else {
                 null
@@ -6626,12 +6627,12 @@ class NativeStreamClient(
         val packetsLostDelta = previous?.let { (packetsLost - it.packetsLost).coerceAtLeast(0L) }
         val packetsReceivedDelta = previous?.let { (packetsReceived - it.packetsReceived).coerceAtLeast(0L) }
 
-        if (bytesReceived != null || framesDecoded != null) {
+        if (bytesReceived != null || framesDecoded != null || framesReceived != null) {
             lastStatsSample = StreamStatsSample(
                 atMs = timestampMs,
                 bytesReceived = bytesReceived ?: previous?.bytesReceived ?: 0L,
-                framesReceived = framesReceived ?: previous?.framesReceived ?: 0L,
-                framesDecoded = framesDecoded ?: previous?.framesDecoded ?: 0L,
+                framesReceived = framesReceived,
+                framesDecoded = framesDecoded,
                 totalDecodeTime = totalDecodeTime,
                 packetsLost = packetsLost,
                 packetsReceived = packetsReceived,
@@ -6646,15 +6647,16 @@ class NativeStreamClient(
         } else {
             null
         }
+        val displayedFps = StreamFrameRate.selectDisplayedFps(derivedFps, explicitFps)
 
         return RuntimeStatsSnapshot(
             stats = StreamRuntimeStats(
                 bitrateKbps = bitrateKbps,
                 pingMs = pingMs,
-                fps = explicitFps?.roundToInt()?.takeIf { it > 0 } ?: derivedFps?.takeIf { it > 0 },
-                gameFps = lastParsedGameFps ?: (explicitFps?.roundToInt()?.takeIf { it > 0 } ?: derivedFps?.takeIf { it > 0 } ?: settings.fps).takeIf { it > 0 },
-                receivedFps = receivedFps?.takeIf { it > 0 },
-                decodedFps = derivedFps?.takeIf { it > 0 },
+                fps = displayedFps,
+                gameFps = lastParsedGameFps ?: displayedFps,
+                receivedFps = receivedFps,
+                decodedFps = derivedFps,
                 resolution = resolution,
                 codec = codec,
                 decodeMs = decodeMs,

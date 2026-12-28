@@ -201,7 +201,6 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.4.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.4.0")
 
-    implementation("com.squareup.okhttp3:logging-interceptor:5.4.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.google.android.play:app-update:2.1.0")

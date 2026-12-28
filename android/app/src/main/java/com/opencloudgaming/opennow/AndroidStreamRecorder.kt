@@ -138,6 +138,8 @@ internal class AndroidStreamRecorder(
     private var audioOutputFormat: MediaFormat? = null
     private val pendingVideoSamples = ArrayDeque<PendingSample>()
     private val pendingAudioSamples = ArrayDeque<PendingSample>()
+    private val drainBufferInfo = MediaCodec.BufferInfo()
+    private val writeBufferInfo = MediaCodec.BufferInfo()
 
     private var videoInputPtsUs = 0L
     private var audioInputPtsUs = 0L
@@ -560,7 +562,7 @@ internal class AndroidStreamRecorder(
             if (finalizing && System.nanoTime() >= finalizeDeadlineNs) {
                 throw FinalizeTimeoutException()
             }
-            if (!progress) LockSupport.parkNanos(1_000_000L)
+            if (!progress) LockSupport.parkNanos(4_000_000L)
         }
     }
 
@@ -658,7 +660,7 @@ internal class AndroidStreamRecorder(
 
     private fun drainEncoder(codec: MediaCodec, isVideo: Boolean): Boolean {
         var progress = false
-        val info = MediaCodec.BufferInfo()
+        val info = drainBufferInfo
         while (true) {
             val outputIndex = codec.dequeueOutputBuffer(info, 0)
             when {
@@ -680,7 +682,6 @@ internal class AndroidStreamRecorder(
                     if (info.size > 0 && !isCodecConfig) {
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
                             ?: throw IOException("${if (isVideo) "Video" else "AAC"} output buffer is null")
-                        val data = copyOutput(outputBuffer, info)
                         val ptsUs = normalizedOutputPts(
                             info.presentationTimeUs,
                             isVideo,
@@ -688,10 +689,15 @@ internal class AndroidStreamRecorder(
                         val sampleFlags = flags and
                             MediaCodec.BUFFER_FLAG_CODEC_CONFIG.inv() and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
-                        enqueueSample(
-                            isVideo = isVideo,
-                            sample = PendingSample(data, ptsUs, sampleFlags),
-                        )
+                        if (muxerStarted) {
+                            writeDirectSample(isVideo, outputBuffer, info, ptsUs, sampleFlags)
+                        } else {
+                            val data = copyOutput(outputBuffer, info)
+                            enqueueSample(
+                                isVideo = isVideo,
+                                sample = PendingSample(data, ptsUs, sampleFlags),
+                            )
+                        }
                     }
                     val reachedEos = flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     codec.releaseOutputBuffer(outputIndex, false)
@@ -706,6 +712,29 @@ internal class AndroidStreamRecorder(
                 }
             }
         }
+    }
+
+    private fun writeDirectSample(
+        isVideo: Boolean,
+        outputBuffer: ByteBuffer,
+        info: MediaCodec.BufferInfo,
+        ptsUs: Long,
+        sampleFlags: Int,
+    ) {
+        val output = muxer ?: throw IOException("MediaMuxer is unavailable")
+        val start = info.offset
+        val end = info.offset + info.size
+        if (start < 0 || info.size < 0 || end < start || end > outputBuffer.capacity()) {
+            throw IOException("Codec returned an invalid output buffer range")
+        }
+        outputBuffer.position(start)
+        outputBuffer.limit(end)
+        writeBufferInfo.set(start, info.size, ptsUs, sampleFlags)
+        output.writeSampleData(
+            if (isVideo) videoTrack else audioTrack,
+            outputBuffer,
+            writeBufferInfo,
+        )
     }
 
     private fun copyOutput(buffer: ByteBuffer, info: MediaCodec.BufferInfo): ByteArray {
@@ -751,12 +780,11 @@ internal class AndroidStreamRecorder(
 
     private fun writeSample(isVideo: Boolean, sample: PendingSample) {
         val output = muxer ?: throw IOException("MediaMuxer is unavailable")
-        val info = MediaCodec.BufferInfo()
-        info.set(0, sample.data.size, sample.ptsUs, sample.flags)
+        writeBufferInfo.set(0, sample.data.size, sample.ptsUs, sample.flags)
         output.writeSampleData(
             if (isVideo) videoTrack else audioTrack,
             ByteBuffer.wrap(sample.data),
-            info,
+            writeBufferInfo,
         )
     }
 

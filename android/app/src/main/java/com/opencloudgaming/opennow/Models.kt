@@ -2,6 +2,7 @@ package com.opencloudgaming.opennow
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import androidx.compose.runtime.Immutable
 import java.util.Locale
 import kotlin.math.abs
@@ -164,6 +165,12 @@ internal fun sessionWarningThresholdCrossed(previousRemainingSeconds: Int?, rema
         .minOrNull()
 }
 
+data class HdrDisplayProfile(
+    val maxLuminance: Float,
+    val minLuminance: Float,
+    val maxAverageLuminance: Float,
+)
+
 @Serializable
 data class StreamSettings(
     val resolution: String = "1920x1080",
@@ -173,6 +180,8 @@ data class StreamSettings(
     val codec: VideoCodec = VideoCodec.H264,
     val colorQuality: ColorQuality = ColorQuality.TenBit420,
     val hdrEnabled: Boolean = false,
+    @Transient
+    val hdrDisplay: HdrDisplayProfile? = null,
     val region: String = "",
     val keyboardLayout: String = "en-US",
     val gameLanguage: String = "en_US",

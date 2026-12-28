@@ -57,6 +57,18 @@ internal class NativeTouchMoveLimiter {
         return snapshot
     }
 
+    /**
+     * Drains any trailing MOVE before a DOWN/UP/CANCEL edge event and clears throttling state
+     * so an immediately reused slot never drops the first MOVE of the next contact.
+     */
+    fun takePendingBeforeEdge(): List<TouchRecord>? {
+        val snapshot = pending
+        pending = null
+        lastSent = null
+        lastSentAtMs = null
+        return snapshot
+    }
+
     fun clearLastSent() {
         lastSent = null
     }

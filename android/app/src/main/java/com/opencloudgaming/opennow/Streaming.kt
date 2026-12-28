@@ -408,6 +408,7 @@ private class OpenNowVideoDecoderFactory(
 ) : VideoDecoderFactory {
     private val defaultFactory = DefaultVideoDecoderFactory(sharedContext)
     private val hardwareFactory = openNowHardwareVideoDecoderFactory(sharedContext)
+    private val rejectedDecoderTuning = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     override fun createDecoder(info: VideoCodecInfo): VideoDecoder? {
         val codec = info.name.toOpenNowVideoCodec()
@@ -420,8 +421,10 @@ private class OpenNowVideoDecoderFactory(
             null -> defaultFactory.createDecoder(info)
         }
         val exactRequestedFps = requestedFps().coerceAtLeast(1)
+        val tuningKey = "${info.name.uppercase(Locale.US)}:$exactRequestedFps:$nativeLowLatencyDecoderEnabled"
+        val tuningRejected = tuningKey in rejectedDecoderTuning
         val tuneDecoderPerformance = mediaCodecPerformanceTargetFps(exactRequestedFps) != null
-        val tuneSelectedDecoder = shouldUseMediaCodecDecoderTuning(
+        val tuneSelectedDecoder = !tuningRejected && shouldUseMediaCodecDecoderTuning(
             selectedDecoder = decoder,
             approvedHardwareDecoder = hardwareDecoder,
             requestedFps = exactRequestedFps,
@@ -431,7 +434,8 @@ private class OpenNowVideoDecoderFactory(
             NativeInputDiagnostics.add(
                 "native MediaCodec decoder selected codec=${codec.name} " +
                     "implementation=${hardwareDecoder.getImplementationName()} requestedFps=$exactRequestedFps " +
-                    "performanceTuning=$tuneDecoderPerformance lowLatency=$nativeLowLatencyDecoderEnabled",
+                    "performanceTuning=$tuneDecoderPerformance lowLatency=$nativeLowLatencyDecoderEnabled " +
+                    "tuningRejected=$tuningRejected",
             )
         } else if (codec != null && decoder != null && (nativeLowLatencyDecoderEnabled || tuneDecoderPerformance)) {
             NativeInputDiagnostics.add(
@@ -441,27 +445,46 @@ private class OpenNowVideoDecoderFactory(
         }
         return if (decoder != null && tuneSelectedDecoder) {
             // Try the tuned decoder first; if the device rejects the tuning at
-            // init, fall back to a freshly created untuned decoder instead of
-            // leaving video dead for the whole session.
+            // init, fall back to a freshly created untuned decoder wrapped with
+            // tuningEnabled = false so startup leak cleanup stays active.
             FallbackVideoDecoder(
                 createPrimary = {
                     LowLatencyVideoDecoder(
                         delegate = decoder,
                         requestedFps = exactRequestedFps,
                         lowLatencyEnabled = nativeLowLatencyDecoderEnabled,
+                        tuningEnabled = true,
                     )
                 },
                 createFallback = {
                     val freshHardware = if (codec != null) hardwareFactory.createDecoder(info) else null
-                    when (codec) {
+                    val rawFallback = when (codec) {
                         VideoCodec.H264 -> freshHardware ?: defaultFactory.createDecoder(info)
                         VideoCodec.H265,
                         VideoCodec.AV1,
                         -> freshHardware
                         null -> defaultFactory.createDecoder(info)
                     }
+                    if (rawFallback != null && freshHardware != null && rawFallback === freshHardware) {
+                        LowLatencyVideoDecoder(
+                            delegate = rawFallback,
+                            requestedFps = exactRequestedFps,
+                            lowLatencyEnabled = false,
+                            tuningEnabled = false,
+                        )
+                    } else {
+                        rawFallback
+                    }
                 },
                 codecLabel = codec?.name ?: info.name,
+                onTuningRejected = { rejectedDecoderTuning.add(tuningKey) },
+            )
+        } else if (decoder != null && hardwareDecoder != null && decoder === hardwareDecoder && tuningRejected) {
+            LowLatencyVideoDecoder(
+                delegate = decoder,
+                requestedFps = exactRequestedFps,
+                lowLatencyEnabled = false,
+                tuningEnabled = false,
             )
         } else {
             decoder
@@ -1641,17 +1664,34 @@ object NativeStreamInputRouter {
         width: Int,
         height: Int,
     ): Boolean {
+        val flaggedCanceled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (event.flags and MotionEvent.FLAG_CANCELED) != 0
         val phase = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> TouchPhase.DOWN
             MotionEvent.ACTION_MOVE -> TouchPhase.MOVE
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> TouchPhase.UP
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                if (flaggedCanceled) TouchPhase.CANCEL else TouchPhase.UP
             MotionEvent.ACTION_CANCEL -> TouchPhase.CANCEL
             else -> return false
         }
 
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            // Release every active slot, not just those listed in event.pointerCount, so no
+            // phantom finger stays stuck on the host after gesture interception.
+            nativeTouchDownPoints.clear()
+            val pointerIds = touchSlots.activePointerIds()
+            if (pointerIds.isEmpty()) return false
+            val records = pointerIds.mapNotNull { pointerId ->
+                touchSlots.release(pointerId)?.let { slot ->
+                    TouchRecord(slot = slot, phase = TouchPhase.CANCEL, x = 0, y = 0)
+                }
+            }
+            return records.isNotEmpty() && client.sendNativeTouch(records)
+        }
+
         // Android reports which pointer changed only for the down/up actions; a MOVE carries fresh
         // positions for every finger at once, and all of them belong in the batch.
-        val indices = if (phase == TouchPhase.MOVE || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        val indices = if (phase == TouchPhase.MOVE) {
             0 until event.pointerCount
         } else {
             val index = if (event.actionMasked == MotionEvent.ACTION_DOWN) 0 else event.actionIndex
@@ -1733,7 +1773,14 @@ object NativeStreamInputRouter {
             renderingAspectRatio = renderingAspectRatio,
         )
         if (records.isEmpty()) return false
-        return client.sendNativeTouch(records)
+        val sent = client.sendNativeTouch(records)
+        if (!sent && phase == TouchPhase.DOWN) {
+            for (pointer in pointers) {
+                nativeTouchDownPoints.remove(pointer.pointerId)
+                touchSlots.release(pointer.pointerId)
+            }
+        }
+        return sent
     }
 
     /**
@@ -3221,9 +3268,13 @@ internal fun buildTouchBatch(
             y < -radiusY || y > TOUCH_COORDINATE_MAX + radiusY
         if (outside && !lifting) continue
 
-        val slot = (
-            if (lifting) allocator.release(pointer.pointerId) else allocator.acquire(pointer.pointerId)
-            ) ?: continue
+        // Only DOWN may allocate a new slot; MOVE must never resurrect a finger whose DOWN
+        // landed outside the video area or was already canceled.
+        val slot = when {
+            lifting -> allocator.release(pointer.pointerId)
+            phase == TouchPhase.DOWN -> allocator.acquire(pointer.pointerId)
+            else -> allocator.peek(pointer.pointerId)
+        } ?: continue
 
         records += TouchRecord(
             slot = slot,
@@ -4132,19 +4183,14 @@ class NativeStreamClient(
                     }
                 }
             }
-            val sharpnessDrawer = if (settings.streamSharpeningEnabled) {
-                StreamSharpnessGlDrawer().also { drawer ->
-                    drawer.amount = streamSharpnessShaderStrength(true, settings.streamSharpeningAmount)
-                }
-            } else {
-                null
+            val sharpnessDrawer = StreamSharpnessGlDrawer().also { drawer ->
+                drawer.amount = streamSharpnessShaderStrength(
+                    settings.streamSharpeningEnabled,
+                    settings.streamSharpeningAmount,
+                )
             }
             rendererSharpnessDrawer = sharpnessDrawer
-            if (sharpnessDrawer != null) {
-                it.init(eglBase.eglBaseContext, rendererEvents, EglBase.CONFIG_PLAIN, sharpnessDrawer)
-            } else {
-                it.init(eglBase.eglBaseContext, rendererEvents)
-            }
+            it.init(eglBase.eglBaseContext, rendererEvents, EglBase.CONFIG_PLAIN, sharpnessDrawer)
             it.setEnableHardwareScaler(true)
             it.setMirror(false)
             // Do not give SurfaceViewRenderer an opaque View background. Its decoded
@@ -4470,6 +4516,17 @@ class NativeStreamClient(
      * screenshot) and is fully independent of stream recording, so it is safe to call
      * while a recording is active. [onResult] is always invoked on the main thread.
      */
+    private fun screenshotMaxPixels(): Long {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = am?.isLowRamDevice == true
+        val totalMem = if (am != null) {
+            android.app.ActivityManager.MemoryInfo().also(am::getMemoryInfo).totalMem.takeIf { it > 0L }
+        } else {
+            null
+        }
+        return StreamScreenshotSize.maxPixelsForTotalMemory(isLowRam, totalMem)
+    }
+
     internal fun captureScreenshot(folderUri: String, fileName: String, onResult: (Boolean) -> Unit) {
         val mainHandler = Handler(Looper.getMainLooper())
         fun finish(ok: Boolean) {
@@ -4488,44 +4545,53 @@ class NativeStreamClient(
             finish(false)
             return
         }
-        val bitmap = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        } catch (_: Throwable) {
+        val targetSize = StreamScreenshotSize.cappedDimensions(width, height, screenshotMaxPixels())
+        if (targetSize == null) {
             finish(false)
             return
         }
-        try {
-            PixelCopy.request(surface, bitmap, { copyResult ->
-                if (copyResult != PixelCopy.SUCCESS) {
-                    bitmap.recycle()
-                    finish(false)
-                    return@request
-                }
-                // 1.0.123: PNG compression + SAF write belong on IO, not on the
-                // MAX_PRIORITY input-sender thread (a screenshot froze all game input
-                // for the duration of the encode).
-                recordingFinalizeScope.launch {
-                    var fileUri: android.net.Uri? = null
-                    val saved = try {
-                        fileUri = RecordingDestination.createFile(appContext, folderUri, fileName, "image/png")
-                        appContext.contentResolver.openOutputStream(fileUri)?.use { out ->
-                            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                                throw java.io.IOException("PNG compression failed")
-                            }
-                        } ?: throw java.io.IOException("SAF did not return an output stream")
-                        true
-                    } catch (_: Exception) {
-                        fileUri?.let { runCatching { appContext.contentResolver.delete(it, null, null) } }
-                        false
-                    } finally {
+        recordingFinalizeScope.launch {
+            val bitmap = try {
+                Bitmap.createBitmap(targetSize.first, targetSize.second, Bitmap.Config.ARGB_8888)
+            } catch (_: Throwable) {
+                finish(false)
+                return@launch
+            }
+            if (!surface.isValid) {
+                bitmap.recycle()
+                finish(false)
+                return@launch
+            }
+            try {
+                PixelCopy.request(surface, bitmap, { copyResult ->
+                    if (copyResult != PixelCopy.SUCCESS) {
                         bitmap.recycle()
+                        finish(false)
+                        return@request
                     }
-                    finish(saved)
-                }
-            }, mainHandler)
-        } catch (_: IllegalArgumentException) {
-            bitmap.recycle()
-            finish(false)
+                    recordingFinalizeScope.launch {
+                        var fileUri: android.net.Uri? = null
+                        val saved = try {
+                            fileUri = RecordingDestination.createFile(appContext, folderUri, fileName, "image/png")
+                            appContext.contentResolver.openOutputStream(fileUri)?.use { out ->
+                                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                    throw java.io.IOException("PNG compression failed")
+                                }
+                            } ?: throw java.io.IOException("SAF did not return an output stream")
+                            true
+                        } catch (_: Exception) {
+                            fileUri?.let { runCatching { appContext.contentResolver.delete(it, null, null) } }
+                            false
+                        } finally {
+                            bitmap.recycle()
+                        }
+                        finish(saved)
+                    }
+                }, mainHandler)
+            } catch (_: IllegalArgumentException) {
+                bitmap.recycle()
+                finish(false)
+            }
         }
     }
 
@@ -4552,24 +4618,36 @@ class NativeStreamClient(
             finish(null)
             return
         }
-        val bitmap = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        } catch (_: Throwable) {
+        val targetSize = StreamScreenshotSize.cappedDimensions(width, height, screenshotMaxPixels())
+        if (targetSize == null) {
             finish(null)
             return
         }
-        try {
-            PixelCopy.request(surface, bitmap, { copyResult ->
-                if (copyResult != PixelCopy.SUCCESS) {
-                    bitmap.recycle()
-                    finish(null)
-                    return@request
-                }
-                finish(bitmap)
-            }, mainHandler)
-        } catch (_: IllegalArgumentException) {
-            bitmap.recycle()
-            finish(null)
+        recordingFinalizeScope.launch {
+            val bitmap = try {
+                Bitmap.createBitmap(targetSize.first, targetSize.second, Bitmap.Config.ARGB_8888)
+            } catch (_: Throwable) {
+                finish(null)
+                return@launch
+            }
+            if (!surface.isValid) {
+                bitmap.recycle()
+                finish(null)
+                return@launch
+            }
+            try {
+                PixelCopy.request(surface, bitmap, { copyResult ->
+                    if (copyResult != PixelCopy.SUCCESS) {
+                        bitmap.recycle()
+                        finish(null)
+                        return@request
+                    }
+                    finish(bitmap)
+                }, mainHandler)
+            } catch (_: IllegalArgumentException) {
+                bitmap.recycle()
+                finish(null)
+            }
         }
     }
 
@@ -4855,10 +4933,10 @@ class NativeStreamClient(
             scheduleNativeTouchMoveFlush()
             return true
         }
+        nativeTouchMoveFlushJob?.cancel()
+        nativeTouchMoveFlushJob = null
         val flushedMove = synchronized(nativeTouchMoveLimiter) {
-            nativeTouchMoveLimiter.flush(SystemClock.elapsedRealtime()).also {
-                nativeTouchMoveLimiter.clearLastSent()
-            }
+            nativeTouchMoveLimiter.takePendingBeforeEdge()
         }
         if (flushedMove != null) {
             inputEncoder.encodeTouchBatch(flushedMove)?.let { movePacket ->
@@ -8429,8 +8507,9 @@ object SdpTools {
             add("a=vqos.grc.enable:0")
             add("a=video.maxNumReferenceFrames:4")
             add("a=video.mapRtpTimestampsToFrames:1")
-            add("a=video.encoderCscMode:3")
-            add("a=video.dynamicRangeMode:0")
+            val hdrSdp = settings.hdrEnabled && settings.codec == VideoCodec.H265
+            add("a=video.encoderCscMode:${if (hdrSdp) 5 else 3}")
+            add("a=video.dynamicRangeMode:${if (hdrSdp) 1 else 0}")
             add("a=video.bitDepth:$bitDepth")
             // Keep the encoded geometry fixed for every codec. AV1 value 1 was
             // added during the June SDP expansion and permits the horizontal
@@ -8521,96 +8600,87 @@ class InputEncoder {
         gamepadSequences.clear()
     }
 
-    fun encodeHeartbeat(): ByteArray = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(INPUT_HEARTBEAT).array()
+    fun encodeHeartbeat(): ByteArray = ByteArray(4).also { it.putIntLE(0, INPUT_HEARTBEAT) }
 
     fun encodeKeyDown(key: KeyboardPayload): ByteArray = encodeKey(INPUT_KEY_DOWN, key)
     fun encodeKeyUp(key: KeyboardPayload): ByteArray = encodeKey(INPUT_KEY_UP, key)
 
     fun encodeMouseMove(dx: Int, dy: Int): ByteArray {
-        val bytes = ByteArray(22)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(INPUT_MOUSE_REL)
-        ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-            .putShort(4, dx.coerceIn(-32768, 32767).toShort())
-            .putShort(6, dy.coerceIn(-32768, 32767).toShort())
-            .putShort(8, 0.toShort())
-            .putInt(10, 0)
-            .putLong(14, timestampUs())
-        return wrapMouseMove(bytes)
+        val nowUs = timestampUs()
+        val payloadSize = 22
+        val headerSize = if (protocolVersion <= 2) 0 else 12
+        val bytes = ByteArray(headerSize + payloadSize)
+        if (headerSize > 0) writeMouseOrReliableHeader(bytes, nowUs, payloadSize)
+        bytes.putIntLE(headerSize, INPUT_MOUSE_REL)
+        bytes.putShortBE(headerSize + 4, dx.coerceIn(-32768, 32767))
+        bytes.putShortBE(headerSize + 6, dy.coerceIn(-32768, 32767))
+        bytes.putShortBE(headerSize + 8, 0)
+        bytes.putIntBE(headerSize + 10, 0)
+        bytes.putLongBE(headerSize + 14, nowUs)
+        return bytes
     }
 
     fun encodeMouseButton(type: Int, button: Int): ByteArray {
-        val bytes = ByteArray(18)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(type)
-        bytes[4] = button.coerceIn(1, 5).toByte()
-        bytes[5] = 0
-        ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN).putInt(6, 0).putLong(10, timestampUs())
-        return wrapSingle(bytes)
+        val nowUs = timestampUs()
+        val headerSize = if (protocolVersion <= 2) 0 else 10
+        val bytes = ByteArray(headerSize + 18)
+        if (headerSize > 0) writeSingleHeader(bytes, nowUs)
+        bytes.putIntLE(headerSize, type)
+        bytes[headerSize + 4] = button.coerceIn(1, 5).toByte()
+        bytes[headerSize + 5] = 0
+        bytes.putIntBE(headerSize + 6, 0)
+        bytes.putLongBE(headerSize + 10, nowUs)
+        return bytes
     }
 
     fun encodeMouseWheel(delta: Int): ByteArray {
-        val bytes = ByteArray(22)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(INPUT_MOUSE_WHEEL)
-        ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-            .putShort(4, 0.toShort())
-            .putShort(6, delta.coerceIn(-32768, 32767).toShort())
-            .putShort(8, 0.toShort())
-            .putInt(10, 0)
-            .putLong(14, timestampUs())
-        return wrapSingle(bytes)
+        val nowUs = timestampUs()
+        val headerSize = if (protocolVersion <= 2) 0 else 10
+        val bytes = ByteArray(headerSize + 22)
+        if (headerSize > 0) writeSingleHeader(bytes, nowUs)
+        bytes.putIntLE(headerSize, INPUT_MOUSE_WHEEL)
+        bytes.putShortBE(headerSize + 4, 0)
+        bytes.putShortBE(headerSize + 6, delta.coerceIn(-32768, 32767))
+        bytes.putShortBE(headerSize + 8, 0)
+        bytes.putIntBE(headerSize + 10, 0)
+        bytes.putLongBE(headerSize + 14, nowUs)
+        return bytes
     }
 
-    /**
-     * A batch of finger updates, one packet per input event.
-     *
-     * Layout, taken from the official web client's encoder. Note the opcode is little-endian while
-     * everything after it is big-endian — the same split every other packet here uses.
-     *
-     * ```
-     * 0..3    opcode 24            uint32 LE
-     * 4..5    payload size         uint16 BE   = 8 + 16 * count
-     * 6..7    count                uint16 BE
-     * 8+      records, 16 bytes each:
-     *           +0     slot        uint8
-     *           +1     phase       uint8       1=down 2=up 4=move 8=cancel
-     *           +2..3  x           uint16 BE   0..65535 across the video area
-     *           +4..5  y           uint16 BE
-     *           +6     radiusX     uint8
-     *           +7     radiusY     uint8
-     *           +8..15 timestamp   int64 BE    microseconds
-     * ```
-     *
-     * Returns null for an empty batch so callers cannot send a header describing nothing.
-     */
     internal fun encodeTouchBatch(touches: List<TouchRecord>, nowUs: Long = timestampUs()): ByteArray? {
         if (touches.isEmpty()) return null
         val count = minOf(touches.size, MAX_TOUCH_RECORDS_PER_BATCH)
         val payloadSize = 8 + 16 * count
-        val bytes = ByteArray(payloadSize)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(INPUT_TOUCH)
-        val be = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-        be.putShort(4, payloadSize.toShort())
-        be.putShort(6, count.toShort())
+        val headerSize = if (protocolVersion <= 2) 0 else 10
+        val bytes = ByteArray(headerSize + payloadSize)
+        if (headerSize > 0) writeSingleHeader(bytes, nowUs)
+        bytes.putIntLE(headerSize, INPUT_TOUCH)
+        bytes.putShortBE(headerSize + 4, payloadSize)
+        bytes.putShortBE(headerSize + 6, count)
         for (index in 0 until count) {
             val touch = touches[index]
-            val offset = 8 + 16 * index
+            val offset = headerSize + 8 + 16 * index
             bytes[offset] = touch.slot.toByte()
             bytes[offset + 1] = touch.phase.toByte()
-            be.putShort(offset + 2, touch.x.coerceIn(0, TOUCH_COORDINATE_MAX).toShort())
-            be.putShort(offset + 4, touch.y.coerceIn(0, TOUCH_COORDINATE_MAX).toShort())
+            bytes.putShortBE(offset + 2, touch.x.coerceIn(0, TOUCH_COORDINATE_MAX))
+            bytes.putShortBE(offset + 4, touch.y.coerceIn(0, TOUCH_COORDINATE_MAX))
             bytes[offset + 6] = touch.radiusX.coerceIn(0, 255).toByte()
             bytes[offset + 7] = touch.radiusY.coerceIn(0, 255).toByte()
             // 0 means "stamp it here", so the router does not have to reach for the same clock
             // every other packet in this encoder uses.
-            be.putLong(offset + 8, if (touch.timestampUs != 0L) touch.timestampUs else nowUs)
+            bytes.putLongBE(offset + 8, if (touch.timestampUs != 0L) touch.timestampUs else nowUs)
         }
-        return wrapSingle(bytes, nowUs)
+        return bytes
     }
 
     fun encodeHapticsEnabled(enabled: Boolean): ByteArray {
-        val bytes = ByteArray(6)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(INPUT_HAPTICS_ENABLED)
-        ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN).putShort(4, (if (enabled) 1 else 0).toShort())
-        return wrapSingle(bytes)
+        val nowUs = timestampUs()
+        val headerSize = if (protocolVersion <= 2) 0 else 10
+        val bytes = ByteArray(headerSize + 6)
+        if (headerSize > 0) writeSingleHeader(bytes, nowUs)
+        bytes.putIntLE(headerSize, INPUT_HAPTICS_ENABLED)
+        bytes.putShortBE(headerSize + 4, if (enabled) 1 else 0)
+        return bytes
     }
 
     fun encodeGamepadState(
@@ -8626,84 +8696,102 @@ class InputEncoder {
         partiallyReliable: Boolean,
         timestampUs: Long = timestampUs(),
     ): ByteArray {
-        val bytes = ByteArray(38)
-        val le = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        le.putInt(0, INPUT_GAMEPAD)
-        le.putShort(4, 26.toShort())
-        le.putShort(6, (controllerId and 0x03).toShort())
-        le.putShort(8, bitmap.toShort())
-        le.putShort(10, 20.toShort())
-        le.putShort(12, buttons.toShort())
-        le.putShort(14, ((leftTrigger and 0xff) or ((rightTrigger and 0xff) shl 8)).toShort())
-        le.putShort(16, leftStickX.toShort())
-        le.putShort(18, leftStickY.toShort())
-        le.putShort(20, rightStickX.toShort())
-        le.putShort(22, rightStickY.toShort())
-        le.putShort(24, 0.toShort())
-        le.putShort(26, 85.toShort())
-        le.putShort(28, 0.toShort())
-        le.putLong(30, timestampUs)
-        return if (partiallyReliable) wrapGamepadPartiallyReliable(bytes, controllerId) else wrapGamepadReliable(bytes)
+        val payloadSize = 38
+        val headerSize = when {
+            protocolVersion <= 2 -> 0
+            partiallyReliable -> 16
+            else -> 12
+        }
+        val bytes = ByteArray(headerSize + payloadSize)
+        if (headerSize > 0) {
+            if (partiallyReliable) {
+                val seq = gamepadSequences[controllerId] ?: 1
+                gamepadSequences[controllerId] = (seq + 1) and 0xffff
+                bytes[0] = 0x23
+                bytes.putLongBE(1, timestampUs)
+                bytes[9] = 0x26
+                bytes[10] = (controllerId and 0xff).toByte()
+                bytes.putShortBE(11, seq)
+                bytes[13] = 0x21
+                bytes.putShortBE(14, payloadSize)
+            } else {
+                writeMouseOrReliableHeader(bytes, timestampUs, payloadSize)
+            }
+        }
+        bytes.putIntLE(headerSize, INPUT_GAMEPAD)
+        bytes.putShortLE(headerSize + 4, 26)
+        bytes.putShortLE(headerSize + 6, controllerId and 0x03)
+        bytes.putShortLE(headerSize + 8, bitmap)
+        bytes.putShortLE(headerSize + 10, 20)
+        bytes.putShortLE(headerSize + 12, buttons)
+        bytes.putShortLE(headerSize + 14, (leftTrigger and 0xff) or ((rightTrigger and 0xff) shl 8))
+        bytes.putShortLE(headerSize + 16, leftStickX)
+        bytes.putShortLE(headerSize + 18, leftStickY)
+        bytes.putShortLE(headerSize + 20, rightStickX)
+        bytes.putShortLE(headerSize + 22, rightStickY)
+        bytes.putShortLE(headerSize + 24, 0)
+        bytes.putShortLE(headerSize + 26, 85)
+        bytes.putShortLE(headerSize + 28, 0)
+        bytes.putLongLE(headerSize + 30, timestampUs)
+        return bytes
     }
 
     private fun encodeKey(type: Int, key: KeyboardPayload): ByteArray {
-        val bytes = ByteArray(18)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(type)
-        ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-            .putShort(4, key.keycode.toShort())
-            .putShort(6, key.modifiers.toShort())
-            .putShort(8, key.scancode.toShort())
-            .putLong(10, key.timestampUs)
-        return wrapSingle(bytes)
+        val nowUs = timestampUs()
+        val headerSize = if (protocolVersion <= 2) 0 else 10
+        val bytes = ByteArray(headerSize + 18)
+        if (headerSize > 0) writeSingleHeader(bytes, nowUs)
+        bytes.putIntLE(headerSize, type)
+        bytes.putShortBE(headerSize + 4, key.keycode)
+        bytes.putShortBE(headerSize + 6, key.modifiers)
+        bytes.putShortBE(headerSize + 8, key.scancode)
+        bytes.putLongBE(headerSize + 10, key.timestampUs)
+        return bytes
     }
 
-    private fun wrapSingle(payload: ByteArray, nowUs: Long = timestampUs()): ByteArray {
-        if (protocolVersion <= 2) return payload
-        return ByteArray(10 + payload.size).also {
-            it[0] = 0x23
-            ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN).putLong(1, nowUs)
-            it[9] = 0x22
-            payload.copyInto(it, 10)
-        }
+    private fun writeSingleHeader(bytes: ByteArray, nowUs: Long) {
+        bytes[0] = 0x23
+        bytes.putLongBE(1, nowUs)
+        bytes[9] = 0x22
     }
 
-    private fun wrapMouseMove(payload: ByteArray): ByteArray {
-        if (protocolVersion <= 2) return payload
-        return ByteArray(12 + payload.size).also {
-            it[0] = 0x23
-            ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN).putLong(1, timestampUs())
-            it[9] = 0x21
-            ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN).putShort(10, payload.size.toShort())
-            payload.copyInto(it, 12)
-        }
+    private fun writeMouseOrReliableHeader(bytes: ByteArray, nowUs: Long, payloadSize: Int) {
+        bytes[0] = 0x23
+        bytes.putLongBE(1, nowUs)
+        bytes[9] = 0x21
+        bytes.putShortBE(10, payloadSize)
     }
 
-    private fun wrapGamepadReliable(payload: ByteArray): ByteArray {
-        if (protocolVersion <= 2) return payload
-        return ByteArray(12 + payload.size).also {
-            it[0] = 0x23
-            ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN).putLong(1, timestampUs())
-            it[9] = 0x21
-            ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN).putShort(10, payload.size.toShort())
-            payload.copyInto(it, 12)
-        }
+    private fun ByteArray.putShortLE(offset: Int, value: Int) {
+        this[offset] = value.toByte()
+        this[offset + 1] = (value ushr 8).toByte()
     }
 
-    private fun wrapGamepadPartiallyReliable(payload: ByteArray, index: Int): ByteArray {
-        if (protocolVersion <= 2) return payload
-        val seq = gamepadSequences[index] ?: 1
-        gamepadSequences[index] = (seq + 1) and 0xffff
-        return ByteArray(16 + payload.size).also {
-            it[0] = 0x23
-            val be = ByteBuffer.wrap(it).order(ByteOrder.BIG_ENDIAN)
-            be.putLong(1, timestampUs())
-            it[9] = 0x26
-            it[10] = (index and 0xff).toByte()
-            be.putShort(11, seq.toShort())
-            it[13] = 0x21
-            be.putShort(14, payload.size.toShort())
-            payload.copyInto(it, 16)
-        }
+    private fun ByteArray.putShortBE(offset: Int, value: Int) {
+        this[offset] = (value ushr 8).toByte()
+        this[offset + 1] = value.toByte()
+    }
+
+    private fun ByteArray.putIntLE(offset: Int, value: Int) {
+        this[offset] = value.toByte()
+        this[offset + 1] = (value ushr 8).toByte()
+        this[offset + 2] = (value ushr 16).toByte()
+        this[offset + 3] = (value ushr 24).toByte()
+    }
+
+    private fun ByteArray.putIntBE(offset: Int, value: Int) {
+        this[offset] = (value ushr 24).toByte()
+        this[offset + 1] = (value ushr 16).toByte()
+        this[offset + 2] = (value ushr 8).toByte()
+        this[offset + 3] = value.toByte()
+    }
+
+    private fun ByteArray.putLongLE(offset: Int, value: Long) {
+        for (i in 0 until 8) this[offset + i] = (value ushr (i * 8)).toByte()
+    }
+
+    private fun ByteArray.putLongBE(offset: Int, value: Long) {
+        for (i in 0 until 8) this[offset + i] = (value ushr ((7 - i) * 8)).toByte()
     }
 
     data class KeyboardPayload(

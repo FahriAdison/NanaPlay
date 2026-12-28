@@ -311,11 +311,15 @@ private fun hdrCapabilitiesJson(): JsonObject =
         put("staticMetadataDescriptorId", 0)
     }
 
-private fun hdrDisplayDataJson(): JsonObject =
-    buildJsonObject {
-        put("desiredContentMaxLuminance", 1000)
-        put("desiredContentMinLuminance", 0)
-        put("desiredContentMaxFrameAverageLuminance", 500)
+private fun hdrDisplayDataJson(display: HdrDisplayProfile?): JsonElement =
+    if (display == null) {
+        JsonNull
+    } else {
+        buildJsonObject {
+            put("desiredContentMaxLuminance", display.maxLuminance)
+            put("desiredContentMinLuminance", display.minLuminance)
+            put("desiredContentMaxFrameAverageLuminance", display.maxAverageLuminance)
+        }
     }
 
 private data class StreamRequestProfile(
@@ -324,18 +328,20 @@ private data class StreamRequestProfile(
     val hdrEnabled: Boolean,
     val bitDepth: Int,
     val chroma: Int,
+    val hdrDisplay: HdrDisplayProfile?,
 )
 
 private fun StreamSettings.requestProfile(): StreamRequestProfile {
     val compatible = withCodecColorCompatibility()
     val (width, height) = streamResolutionPixels(compatible)
-    val hdrEnabled = compatible.hdrEnabled
+    val hdrEnabled = compatible.hdrEnabled && compatible.hdrDisplay != null
     return StreamRequestProfile(
         width = width,
         height = height,
         hdrEnabled = hdrEnabled,
         bitDepth = if (hdrEnabled || compatible.colorQuality.name.startsWith("TenBit")) 10 else 0,
         chroma = if (compatible.colorQuality == ColorQuality.EightBit444 || compatible.colorQuality == ColorQuality.TenBit444) 2 else 0,
+        hdrDisplay = if (hdrEnabled) compatible.hdrDisplay else null,
     )
 }
 
@@ -360,7 +366,7 @@ private fun monitorSettings(
         put("heightInPixels", profile.height)
         put("framesPerSecond", fps)
         put("sdrHdrMode", if (profile.hdrEnabled) 1 else 0)
-        put("displayData", if (profile.hdrEnabled) hdrDisplayDataJson() else JsonNull)
+        put("displayData", if (profile.hdrEnabled) hdrDisplayDataJson(profile.hdrDisplay) else JsonNull)
         put("hdr10PlusGamingData", JsonNull)
         put("dpi", if (desktopMonitorDescriptor) 100 else 0)
     }

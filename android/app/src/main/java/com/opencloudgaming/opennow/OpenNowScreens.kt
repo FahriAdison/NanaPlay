@@ -8997,63 +8997,61 @@ private fun StreamVideoSurface(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // AndroidView resizes the SurfaceView in place. Re-keying it as the viewport
-            // settles creates overlapping renderer surfaces during stream startup.
-            key(settings.streamSharpeningEnabled) {
-                var appliedSettings by remember { mutableStateOf<StreamSettings?>(null) }
-                var appliedPointerHidden by remember { mutableStateOf<Boolean?>(null) }
-                var appliedPointerRoot by remember { mutableStateOf<android.view.View?>(null) }
-                AndroidView(
-                    modifier = rendererModifier,
-                    factory = { ctx ->
-                        client.createRenderer(ctx, settings).apply {
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                            if (Build.VERSION.SDK_INT >= 26) {
-                                defaultFocusHighlightEnabled = false
-                            }
-                            hideAndroidPointerTree()
-                            scaleX = stretchScale.first
-                            scaleY = stretchScale.second
-                            setOnKeyListener(null)
-                            setOnGenericMotionListener { _, event ->
-                                if (currentHideExternalMousePointer) {
-                                    currentPointerRootView.hideAndroidPointerTree()
-                                }
-                                NativeStreamInputRouter.dispatchMotion(event)
-                            }
-                            setOnTouchListener { view, event ->
-                                NativeStreamInputRouter.dispatchTouch(event, view.width, view.height)
-                            }
+            // AndroidView resizes the SurfaceView in place. Re-keying it on viewport or
+            // sharpness changes creates overlapping renderer surfaces or flicker.
+            var appliedSettings by remember { mutableStateOf<StreamSettings?>(null) }
+            var appliedPointerHidden by remember { mutableStateOf<Boolean?>(null) }
+            var appliedPointerRoot by remember { mutableStateOf<android.view.View?>(null) }
+            AndroidView(
+                modifier = rendererModifier,
+                factory = { ctx ->
+                    client.createRenderer(ctx, settings).apply {
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            defaultFocusHighlightEnabled = false
                         }
-                    },
-                    update = { renderer ->
-                        if (appliedSettings != settings) {
-                            client.updateRendererSettings(settings)
-                            appliedSettings = settings
-                        }
-                        if (renderer.scaleX != stretchScale.first) {
-                            renderer.scaleX = stretchScale.first
-                        }
-                        if (renderer.scaleY != stretchScale.second) {
-                            renderer.scaleY = stretchScale.second
-                        }
-                        if (appliedPointerHidden != hideExternalMousePointer || appliedPointerRoot !== pointerRootView) {
-                            if (Build.VERSION.SDK_INT >= 26) {
-                                renderer.defaultFocusHighlightEnabled = false
+                        hideAndroidPointerTree()
+                        scaleX = stretchScale.first
+                        scaleY = stretchScale.second
+                        setOnKeyListener(null)
+                        setOnGenericMotionListener { _, event ->
+                            if (currentHideExternalMousePointer) {
+                                currentPointerRootView.hideAndroidPointerTree()
                             }
-                            if (hideExternalMousePointer) {
-                                renderer.hideAndroidPointerTree()
-                            } else {
-                                renderer.showAndroidPointerTree()
-                            }
-                            appliedPointerHidden = hideExternalMousePointer
-                            appliedPointerRoot = pointerRootView
+                            NativeStreamInputRouter.dispatchMotion(event)
                         }
-                    },
-                    onRelease = client::releaseRenderer,
-                )
-            }
+                        setOnTouchListener { view, event ->
+                            NativeStreamInputRouter.dispatchTouch(event, view.width, view.height)
+                        }
+                    }
+                },
+                update = { renderer ->
+                    if (appliedSettings != settings) {
+                        client.updateRendererSettings(settings)
+                        appliedSettings = settings
+                    }
+                    if (renderer.scaleX != stretchScale.first) {
+                        renderer.scaleX = stretchScale.first
+                    }
+                    if (renderer.scaleY != stretchScale.second) {
+                        renderer.scaleY = stretchScale.second
+                    }
+                    if (appliedPointerHidden != hideExternalMousePointer || appliedPointerRoot !== pointerRootView) {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            renderer.defaultFocusHighlightEnabled = false
+                        }
+                        if (hideExternalMousePointer) {
+                            renderer.hideAndroidPointerTree()
+                        } else {
+                            renderer.showAndroidPointerTree()
+                        }
+                        appliedPointerHidden = hideExternalMousePointer
+                        appliedPointerRoot = pointerRootView
+                    }
+                },
+                onRelease = client::releaseRenderer,
+            )
         }
         FingerMouseInputLayer(
             enabled = touchMouseEnabled,

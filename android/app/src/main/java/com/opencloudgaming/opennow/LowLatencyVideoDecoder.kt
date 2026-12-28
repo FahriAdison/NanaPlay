@@ -37,6 +37,7 @@ class LowLatencyVideoDecoder(
     private val delegate: VideoDecoder,
     private val requestedFps: Int,
     private val lowLatencyEnabled: Boolean,
+    private val tuningEnabled: Boolean = true,
 ) : VideoDecoder {
 
     @Volatile private var patched = false
@@ -124,12 +125,12 @@ class LowLatencyVideoDecoder(
                 originalFactory,
                 object : OpenNowMediaCodecTuning.Tuning {
                     override fun selectCodecName(originalName: String): String {
-                        val selected = if (lowLatencyEnabled && originalName.isNotEmpty()) {
+                        val selected = if (tuningEnabled && lowLatencyEnabled && originalName.isNotEmpty()) {
                             getLowLatencyCodecNameIfApplicable(originalName)
                         } else {
                             originalName
                         }
-                        NativeInputDiagnostics.add("LowLatencyVideoDecoder: createByCodecName codecName=$selected")
+                        NativeInputDiagnostics.add("LowLatencyVideoDecoder: createByCodecName codecName=$selected tuning=$tuningEnabled")
                         return selected
                     }
 
@@ -139,19 +140,24 @@ class LowLatencyVideoDecoder(
                             allwinnerConfiguredFor720p = format.intOrNull(MediaFormat.KEY_WIDTH) == HD_WIDTH &&
                                 format.intOrNull(MediaFormat.KEY_HEIGHT) == HD_HEIGHT
                         }
+                        if (!tuningEnabled) {
+                            NativeInputDiagnostics.add(
+                                "MediaCodecVideoDecoder: configure untuned codec=$codecName format=$format",
+                            )
+                            return
+                        }
                         NativeInputDiagnostics.add(
                             "MediaCodecVideoDecoder: configure codec=$codecName requestedFps=$requestedFps " +
                                 "lowLatency=$lowLatencyEnabled before=$format",
                         )
-                        applyDecoderPerformanceFormat(format, requestedFps, lowLatencyEnabled)
-                        if (lowLatencyEnabled) applyLowLatencyFormat(format, codecName, requestedFps)
+                        applyStreamFormat(format, codecName, requestedFps, lowLatencyEnabled)
                         NativeInputDiagnostics.add("MediaCodecVideoDecoder: configured format=$format")
                     }
 
                     override fun started(codecName: String, parameters: OpenNowMediaCodecTuning.ParameterSetter) {
-                        if (lowLatencyEnabled) {
+                        if (tuningEnabled && lowLatencyEnabled) {
                             NativeInputDiagnostics.add("LowLatencyVideoDecoder: started codec=$codecName")
-                            applyLowLatencyParameters(parameters, codecName)
+                            applyStreamParameters(parameters, codecName)
                         }
                     }
 
@@ -217,14 +223,31 @@ class LowLatencyVideoDecoder(
         private const val TAG = "LowLatencyDecoder"
 
         /**
-         * Cache for [isCodecSupported]: enumerating MediaCodecList involves
+         * Cache for [findMediaTekLowLatencySibling]: enumerating MediaCodecList involves
          * binder IPC and can take >1s on low-end devices. It used to run on
          * the decoder thread in the critical path to the first frame.
          */
-        private val codecSupportCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val lowLatencySiblingCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-        private fun isCodecSupportedCached(name: String): Boolean =
-            codecSupportCache.getOrPut(name) { isCodecSupported(name) }
+        internal fun applyStreamFormat(
+            format: MediaFormat,
+            codecName: String,
+            requestedFps: Int,
+            lowLatencyEnabled: Boolean,
+        ) {
+            applyDecoderPerformanceFormat(format, requestedFps, lowLatencyEnabled)
+            if (lowLatencyEnabled) applyLowLatencyFormat(format, codecName, requestedFps)
+        }
+
+        internal fun applyStreamParameters(
+            parameters: OpenNowMediaCodecTuning.ParameterSetter,
+            codecName: String,
+        ) {
+            applyLowLatencyParameters(parameters, codecName)
+        }
+
+        internal fun argon2OperatingRate(requestedFps: Int): Int =
+            requestedFps.coerceIn(60, 120)
 
         private fun applyDecoderPerformanceFormat(
             format: MediaFormat,
@@ -252,8 +275,7 @@ class LowLatencyVideoDecoder(
                 // Argon-2: cap operating-rate to a sane FPS for ALL decoders. 0x7FFF
                 // (32767) forces budget chipsets (e.g. Unisoc) to maximum clock,
                 // causing overheat and video stutter on low-end devices.
-                val operatingRate = requestedFps.coerceIn(60, 120)
-                putInt(format, "operating-rate", operatingRate)
+                putInt(format, "operating-rate", argon2OperatingRate(requestedFps))
             }
             putInt(format, "allow-frame-drop", 1)
             putInt(format, "vdec-lowlatency", 1)
@@ -317,30 +339,50 @@ class LowLatencyVideoDecoder(
                     manufacturer.contains("mediatek")
         }
 
-        private fun getLowLatencyCodecNameIfApplicable(codecName: String): String {
+        internal fun getLowLatencyCodecNameIfApplicable(codecName: String): String {
             val normalized = codecName.lowercase(Locale.US)
-            if (normalized.startsWith("c2.mtk.") && normalized.endsWith(".decoder")) {
-                val lowLatencyName = "$codecName.lowlatency"
-                if (isCodecSupportedCached(lowLatencyName)) {
-                    Log.i(TAG, "LowLatencyVideoDecoder: Found MediaTek low latency variant: $lowLatencyName")
-                    return lowLatencyName
-                }
+            if (!normalized.startsWith("c2.mtk.") || !normalized.endsWith(".decoder")) {
+                return codecName
             }
-            return codecName
+            return lowLatencySiblingCache.getOrPut(normalized) {
+                findSafeMediaTekLowLatencySibling(codecName) ?: codecName
+            }
         }
 
-        private fun isCodecSupported(name: String): Boolean {
-            try {
-                val list = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS)
-                for (info in list.codecInfos) {
-                    if (info.name.equals(name, ignoreCase = true)) {
-                        return true
+        private fun findSafeMediaTekLowLatencySibling(baseName: String): String? {
+            val expectedSibling = "$baseName.lowlatency"
+            return try {
+                val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+                val baseInfo = list.codecInfos.firstOrNull {
+                    !it.isEncoder && it.name.equals(baseName, ignoreCase = true)
+                }
+                val requiredMime = baseInfo?.supportedTypes?.firstOrNull { it.startsWith("video/", ignoreCase = true) }
+                val candidate = list.codecInfos.firstOrNull { info ->
+                    isSafeMediaTekLowLatencySibling(
+                        baseName = baseName,
+                        candidateName = info.name,
+                        isEncoder = info.isEncoder,
+                        hardwareAllowed = CodecProbe.isOpenNowHardwareDecoderAllowed(info),
+                        supportedMimeTypes = info.supportedTypes,
+                        requiredMime = requiredMime,
+                    )
+                } ?: return null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && requiredMime != null) {
+                    val caps = runCatching { candidate.getCapabilitiesForType(requiredMime) }.getOrNull()
+                    val supportsLowLatency = caps?.isFeatureSupported(
+                        android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency,
+                    ) ?: false
+                    if (!supportsLowLatency) {
+                        Log.i(TAG, "Skipping $expectedSibling: FEATURE_LowLatency not reported for $requiredMime")
+                        return null
                     }
                 }
+                Log.i(TAG, "LowLatencyVideoDecoder: Found MediaTek low latency variant: ${candidate.name}")
+                candidate.name
             } catch (tr: Throwable) {
-                Log.w(TAG, "Failed to check if codec is supported", tr)
+                Log.w(TAG, "Failed to resolve MediaTek low-latency sibling for $baseName", tr)
+                null
             }
-            return false
         }
 
         private fun putInt(format: MediaFormat, key: String, value: Int) {
@@ -400,6 +442,7 @@ internal class FallbackVideoDecoder(
     private val createPrimary: () -> VideoDecoder?,
     private val createFallback: () -> VideoDecoder?,
     private val codecLabel: String,
+    private val onTuningRejected: (() -> Unit)? = null,
 ) : VideoDecoder {
 
     @Volatile
@@ -418,6 +461,7 @@ internal class FallbackVideoDecoder(
                 return VideoCodecStatus.OK
             }
             runCatching { primary.release() }
+            onTuningRejected?.invoke()
             Log.w(TAG, "Tuned decoder initDecode failed for $codecLabel; falling back to untuned decoder")
             NativeInputDiagnostics.add(
                 "FallbackVideoDecoder: tuned initDecode failed for $codecLabel, using untuned fallback",
@@ -461,6 +505,24 @@ internal class FallbackVideoDecoder(
 
 internal fun mediaCodecPerformanceTargetFps(requestedFps: Int): Int? =
     requestedFps.takeIf { it >= 60 }
+
+internal fun isSafeMediaTekLowLatencySibling(
+    baseName: String,
+    candidateName: String,
+    isEncoder: Boolean,
+    hardwareAllowed: Boolean,
+    supportedMimeTypes: Array<String>,
+    requiredMime: String?,
+): Boolean {
+    if (isEncoder || !hardwareAllowed) return false
+    val normalizedBase = baseName.lowercase(Locale.US)
+    if (!normalizedBase.startsWith("c2.mtk.") || !normalizedBase.endsWith(".decoder")) return false
+    if (!candidateName.equals("$baseName.lowlatency", ignoreCase = true)) return false
+    if (requiredMime != null && supportedMimeTypes.none { it.equals(requiredMime, ignoreCase = true) }) {
+        return false
+    }
+    return true
+}
 
 internal fun shouldUseMediaCodecDecoderTuning(
     selectedDecoder: VideoDecoder?,

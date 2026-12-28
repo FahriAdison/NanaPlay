@@ -82,7 +82,6 @@ import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoCodecInfo
 import org.webrtc.VideoDecoder
 import org.webrtc.VideoDecoderFactory
@@ -4210,7 +4209,7 @@ class NativeStreamClient(
             .createPeerConnectionFactory()
     }
 
-    fun createRenderer(context: Context, settings: StreamSettings): StreamVideoSurfaceView {
+    internal fun createRenderer(context: Context, settings: StreamSettings): StreamVideoSurfaceView {
         val hdr = settings.hdrEnabled && settings.codec == VideoCodec.H265
         val preferDirectSdr = shouldPreferDirectSdrSurface(settings)
         return StreamVideoSurfaceView(
@@ -4278,7 +4277,7 @@ class NativeStreamClient(
         }
     }
 
-    fun releaseRenderer(candidate: StreamVideoSurfaceView) {
+    internal fun releaseRenderer(candidate: StreamVideoSurfaceView) {
         if (renderer !== candidate) return
         releaseRendererInternal(candidate)
         renderer = null
@@ -4753,7 +4752,7 @@ class NativeStreamClient(
         finishRelease()
     }
 
-    private fun finishRelease(preparedRenderer: SurfaceViewRenderer? = null) {
+    private fun finishRelease(preparedRenderer: StreamVideoSurfaceView? = null) {
         wifiPerformanceLock.release()
         inputScope.cancel()
         inputExecutor.shutdown()

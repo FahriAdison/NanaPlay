@@ -49,7 +49,7 @@ internal fun aspectFitStreamSurfaceSize(
  *
  * Named [StreamVideoSurfaceView] to avoid colliding with the Compose `StreamVideoSurface` helper.
  */
-class StreamVideoSurfaceView(
+internal class StreamVideoSurfaceView(
     context: Context,
     private val hdr: Boolean,
     preferDirectSdr: Boolean = false,

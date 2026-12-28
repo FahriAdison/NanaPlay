@@ -962,9 +962,15 @@
     <string name="quick_stream_session_override_hint">Memakai setelan satu sesi dari pintasan/intent.</string>
     <string name="quick_stream_reset_to_global">Reset ke global</string>
     <string name="quick_stream_open_full_settings">Setelan Stream lengkap</string>
-    <string name="quick_stream_return_to_game">Kembali ke %1$s</string>
     <string name="quick_stream_resolution">Resolusi</string>
     <string name="quick_stream_fps">FPS</string>
     <string name="quick_stream_bitrate">Bitrate</string>
     <string name="quick_stream_codec">Codec</string>
+    <string name="action_collapse">Tutup</string>
+    <string name="action_expand">Buka</string>
+    <string name="queue_metric_ping">Ping</string>
+    <string name="queue_metric_ahead">Antrean</string>
+    <string name="login_tv_opening_url">Membuka URL masuk</string>
+    <string name="login_tv_url_copied">URL disalin</string>
+    <string name="login_tv_url_copy_failed">Gagal menyalin URL masuk</string>
 </resources>

@@ -1559,7 +1559,6 @@ internal fun DeviceLoginPanel(
     focusCancelOnPrompt: Boolean = true,
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
     val configuration = LocalConfiguration.current
     val initialFocusRequester = remember { FocusRequester() }
     val sideBySideLayout = shouldUseSideBySideDeviceLoginLayout(
@@ -1611,7 +1610,6 @@ internal fun DeviceLoginPanel(
                     focusRequester = initialFocusRequester,
                     focusCancel = focusCancelOnPrompt,
                     context = context,
-                    clipboardManager = clipboardManager,
                     modifier = Modifier.weight(1.1f),
                     showTitle = true,
                 )
@@ -1635,7 +1633,6 @@ internal fun DeviceLoginPanel(
                     focusRequester = initialFocusRequester,
                     focusCancel = focusCancelOnPrompt,
                     context = context,
-                    clipboardManager = clipboardManager,
                     showTitle = false,
                 )
             }
@@ -1676,7 +1673,6 @@ private fun DeviceLoginControls(
     focusRequester: FocusRequester,
     focusCancel: Boolean,
     context: android.content.Context,
-    clipboardManager: androidx.compose.ui.platform.ClipboardManager,
     modifier: Modifier = Modifier,
     showTitle: Boolean = true,
 ) {
@@ -1692,12 +1688,15 @@ private fun DeviceLoginControls(
             onClick = {
                 val opened = openExternalUrl(context, launchUrl)
                 if (opened) {
-                    onUrlActionMessage("Opening sign-in URL")
+                    onUrlActionMessage(context.getString(R.string.login_tv_opening_url))
                 } else {
-                if (!context.copySensitiveText("NanaPlay", launchUrl)) {
-                    clipboardManager.setText(AnnotatedString(launchUrl))
-                }
-                    onUrlActionMessage("URL copied")
+                    val copied = context.copySensitiveText("NanaPlay", launchUrl)
+                    onUrlActionMessage(
+                        context.getString(
+                            if (copied) R.string.login_tv_url_copied
+                            else R.string.login_tv_url_copy_failed,
+                        ),
+                    )
                 }
             },
             modifier = if (focusCancel) Modifier else Modifier.focusRequester(focusRequester),
@@ -2359,7 +2358,7 @@ private fun MainShell(
                     exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 3 }) + scaleOut(targetScale = 0.96f),
                     modifier = Modifier.align(Alignment.Center),
                 ) {
-                    var shortcutDialogGame by remember { mutableStateOf<GameInfo?>(null) }
+                    var shortcutDialogGame by remember(state.selectedGame?.id) { mutableStateOf<GameInfo?>(null) }
                 shortcutDialogGame?.let { shortcutGame ->
                     ShortcutCustomizationDialog(
                         game = shortcutGame,
@@ -6590,7 +6589,7 @@ private fun wideImageRequestWidth(context: Context): Int {
  * styled to match FavoriteIconButton.
  */
 @Composable
-private fun ShortcutIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+private fun ShortcutIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 48.dp) {
     val label = stringResource(R.string.home_shortcut_add)
     var focused by remember { mutableStateOf(false) }
     val accent = MaterialTheme.colorScheme.primary
@@ -16132,9 +16131,8 @@ private fun PrintedWasteSelector(
                 .thenBy { it.zoneId },
         )
     }
-    var selectedZoneId by remember(game.id, sortedZones) { mutableStateOf<String?>(autoZone?.zoneId) }
+    var selectedZoneId by remember(game.id) { mutableStateOf<String?>(null) }
     val selectedZone = sortedZones.firstOrNull { it.zoneId == selectedZoneId } ?: autoZone
-    val gameBannerUrl = remember(game) { gameTvBannerImageUrl(context, game) }
     val isFreeTierRouting = remember(state.settings.hideServerSelector, state.authSession, state.subscriptionInfo, state.settings.stream.region) {
         val auth = state.authSession
         if (auth == null || state.settings.hideServerSelector) false
@@ -16202,7 +16200,6 @@ private fun PrintedWasteSelector(
                             autoZone = autoZone,
                             isFreeTierRouting = isFreeTierRouting,
                             compactLandscape = true,
-                            gameBannerUrl = gameBannerUrl,
                             onSelectZone = { selectedZoneId = it },
                             onSelectVariant = viewModel::selectPendingPrintedWasteVariant,
                             onRetry = viewModel::refreshPrintedWasteQueues,
@@ -16275,7 +16272,6 @@ private fun PrintedWasteSelector(
                             autoZone = autoZone,
                             isFreeTierRouting = isFreeTierRouting,
                             compactLandscape = false,
-                            gameBannerUrl = gameBannerUrl,
                             onSelectZone = { selectedZoneId = it },
                             onSelectVariant = viewModel::selectPendingPrintedWasteVariant,
                             onRetry = viewModel::refreshPrintedWasteQueues,
@@ -16336,7 +16332,6 @@ private fun PrintedWasteOptionsColumn(
     autoZone: PrintedWasteZoneOption?,
     isFreeTierRouting: Boolean,
     compactLandscape: Boolean,
-    gameBannerUrl: String?,
     onSelectZone: (String) -> Unit,
     onSelectVariant: (String) -> Unit,
     onRetry: () -> Unit,
@@ -16357,7 +16352,6 @@ private fun PrintedWasteOptionsColumn(
     val heroLaunchFocusRequester = remember { FocusRequester() }
     val regionsHeaderFocusRequester = remember { FocusRequester() }
     var regionsExpanded by remember { mutableStateOf(false) }
-    var listFocused by remember { mutableStateOf(false) }
     val launchVariants = remember(game.variants) { launchableGameVariants(game.variants) }
     val selectedVariant = remember(game.variants, game.selectedVariantIndex) {
         game.variants.getOrNull(game.selectedVariantIndex) ?: launchVariants.firstOrNull()
@@ -16377,8 +16371,7 @@ private fun PrintedWasteOptionsColumn(
             state = zoneListState,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth()
-                .onFocusChanged { listFocused = it.isFocused },
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.pendingQuickLaunchResolving) {
@@ -16417,7 +16410,6 @@ private fun PrintedWasteOptionsColumn(
                             RecommendedRouteHeroCard(
                                 zoneOption = recommended,
                                 appLanguage = state.settings.appLanguage,
-                                backdropUrl = gameBannerUrl,
                                 onLaunch = onLaunchRecommended,
                                 launchFocusRequester = heroLaunchFocusRequester,
                             )
@@ -16525,7 +16517,9 @@ private fun PrintedWasteOptionsColumn(
                         )
                         Icon(
                             imageVector = if (regionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                            contentDescription = if (regionsExpanded) "Collapse" else "Expand",
+                            contentDescription = stringResource(
+                                if (regionsExpanded) R.string.action_collapse else R.string.action_expand,
+                            ),
                             tint = TextMuted,
                         )
                     }
@@ -16537,8 +16531,6 @@ private fun PrintedWasteOptionsColumn(
                             zoneOption = zoneOption,
                             appLanguage = state.settings.appLanguage,
                             selected = isCurrent,
-                            focused = isCurrent && listFocused,
-                            listFocused = listFocused,
                             onClick = { onSelectZone(zoneOption.zoneId) },
                         )
                     }
@@ -16581,7 +16573,7 @@ private fun PrintedWasteOptionsColumn(
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .focusRequester(launchFocusRequester)
-                    .focusProperties { if (isFreeTierRouting) up = regionsHeaderFocusRequester },
+                    .focusProperties { if (isFreeTierRouting && !regionsExpanded) up = regionsHeaderFocusRequester },
             ) {
                 Text(
                     stringResource(if (isFreeTierRouting) R.string.osd_launch else R.string.quick_launch_play_now),
@@ -16597,7 +16589,6 @@ private fun PrintedWasteOptionsColumn(
 private fun RecommendedRouteHeroCard(
     zoneOption: PrintedWasteZoneOption,
     appLanguage: String,
-    backdropUrl: String?,
     onLaunch: () -> Unit,
     launchFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
@@ -16677,7 +16668,7 @@ private fun RecommendedRouteHeroCard(
             Button(
                 onClick = onLaunch,
                 modifier = Modifier
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .focusRequester(launchFocusRequester),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
             ) {
@@ -16724,23 +16715,28 @@ private fun PrintedWasteZoneRow(
     zoneOption: PrintedWasteZoneOption,
     appLanguage: String,
     selected: Boolean,
-    focused: Boolean,
-    listFocused: Boolean,
     onClick: () -> Unit,
 ) {
     val zone = zoneOption.zone
+    var rowFocused by remember { mutableStateOf(false) }
+    val pingLabel = stringResource(R.string.queue_metric_ping)
+    val aheadLabel = stringResource(R.string.queue_metric_ahead)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .focusProperties { canFocus = false }
+            .onFocusChanged { rowFocused = it.isFocused }
             .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
-        color = if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else PanelAlt,
+        color = when {
+            rowFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            else -> PanelAlt
+        },
         tonalElevation = if (selected) 2.dp else 0.dp,
         border = when {
-            focused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-            selected && listFocused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            rowFocused -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
             else -> null
         },
     ) {
@@ -16767,8 +16763,8 @@ private fun PrintedWasteZoneRow(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QueueMetricPill("Ping", zoneOption.pingMs?.let { "$it ms" } ?: "--", zoneOption.pingMs?.let(::pingColor) ?: TextMuted)
-                        QueueMetricPill("Ahead", zone.QueuePosition.toString(), queueColor(zone.QueuePosition))
+                        QueueMetricPill(pingLabel, zoneOption.pingMs?.let { "$it ms" } ?: "--", zoneOption.pingMs?.let(::pingColor) ?: TextMuted)
+                        QueueMetricPill(aheadLabel, zone.QueuePosition.toString(), queueColor(zone.QueuePosition))
                     }
                 }
             } else {
@@ -16787,8 +16783,8 @@ private fun PrintedWasteZoneRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    QueueMetricPill("Ping", zoneOption.pingMs?.let { "$it ms" } ?: "--", zoneOption.pingMs?.let(::pingColor) ?: TextMuted)
-                    QueueMetricPill("Ahead", zone.QueuePosition.toString(), queueColor(zone.QueuePosition))
+                    QueueMetricPill(pingLabel, zoneOption.pingMs?.let { "$it ms" } ?: "--", zoneOption.pingMs?.let(::pingColor) ?: TextMuted)
+                    QueueMetricPill(aheadLabel, zone.QueuePosition.toString(), queueColor(zone.QueuePosition))
                 }
             }
         }

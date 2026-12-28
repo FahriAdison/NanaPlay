@@ -186,13 +186,14 @@ internal object GameHomeShortcuts {
                     .scale(Scale.FILL)
                     .allowHardware(false)
                     .build()
-                val loaded = (context.imageLoader.execute(request) as? SuccessResult)
+                val coilBitmap = (context.imageLoader.execute(request) as? SuccessResult)
                     ?.image
                     ?.toBitmap()
-                    ?: decodeFallbackDownsampled(context, sourceUri)
+                val loaded = coilBitmap ?: decodeFallbackDownsampled(context, sourceUri)
                     ?: return@runCatching false
+                val ownsLoaded = coilBitmap == null
                 val square = cropCenterSquare(loaded, SHORTCUT_FETCH_SIZE_PX)
-                if (loaded !== square && !loaded.isRecycled) loaded.recycle()
+                if (ownsLoaded && loaded !== square && !loaded.isRecycled) loaded.recycle()
                 val target = customIconFile(context, gameId)
                 target.parentFile?.mkdirs()
                 val tmp = File(context.cacheDir, "${shortcutIdFor(gameId)}.icon.tmp")
@@ -306,14 +307,21 @@ internal object GameHomeShortcuts {
 
     private suspend fun buildShortcutIcon(context: Context, game: GameInfo): Icon =
         withContext(Dispatchers.IO) {
-            val rawBitmap = loadCustomIconBitmap(context, game.id)
-                ?: fetchFirstArtworkBitmap(context, game)
-                ?: renderMonogramBitmap(game.title, game.id, SHORTCUT_FETCH_SIZE_PX)
+            val customBitmap = loadCustomIconBitmap(context, game.id)
+            val artworkBitmap = if (customBitmap == null) fetchFirstArtworkBitmap(context, game) else null
+            val monogramBitmap = if (customBitmap == null && artworkBitmap == null) {
+                renderMonogramBitmap(game.title, game.id, SHORTCUT_FETCH_SIZE_PX)
+            } else {
+                null
+            }
+            val rawBitmap = customBitmap ?: artworkBitmap ?: monogramBitmap
+            // Never recycle bitmaps returned by Coil: in Coil 3 they may back MemoryCache.
+            val ownsRawBitmap = artworkBitmap == null
             if (rawBitmap == null) {
                 return@withContext Icon.createWithResource(context, R.drawable.opennow_icon)
             }
             val square = cropCenterSquare(rawBitmap, SHORTCUT_FETCH_SIZE_PX)
-            if (rawBitmap !== square && !rawBitmap.isRecycled) rawBitmap.recycle()
+            if (ownsRawBitmap && rawBitmap !== square && !rawBitmap.isRecycled) rawBitmap.recycle()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val adaptive = renderAdaptiveBitmap(square, game.id)
@@ -375,9 +383,15 @@ internal object GameHomeShortcuts {
         val left = (source.width - side) / 2
         val top = (source.height - side) / 2
         val cropped = Bitmap.createBitmap(source, left, top, side, side)
-        if (side == targetSize) return cropped
+        if (side == targetSize) {
+            return if (cropped === source) {
+                source.copy(source.config ?: Bitmap.Config.ARGB_8888, false)
+            } else {
+                cropped
+            }
+        }
         val scaled = Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
-        if (scaled !== cropped && !cropped.isRecycled) cropped.recycle()
+        if (cropped !== source && scaled !== cropped && !cropped.isRecycled) cropped.recycle()
         return scaled
     }
 

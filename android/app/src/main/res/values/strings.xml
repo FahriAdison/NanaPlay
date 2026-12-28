@@ -963,9 +963,15 @@
     <string name="quick_stream_session_override_hint">Using one-session settings from shortcut/intent.</string>
     <string name="quick_stream_reset_to_global">Reset to global</string>
     <string name="quick_stream_open_full_settings">Full Stream settings</string>
-    <string name="quick_stream_return_to_game">Return to %1$s</string>
     <string name="quick_stream_resolution">Resolution</string>
     <string name="quick_stream_fps">FPS</string>
     <string name="quick_stream_bitrate">Bitrate</string>
     <string name="quick_stream_codec">Codec</string>
+    <string name="action_collapse">Collapse</string>
+    <string name="action_expand">Expand</string>
+    <string name="queue_metric_ping">Ping</string>
+    <string name="queue_metric_ahead">Ahead</string>
+    <string name="login_tv_opening_url">Opening sign-in URL</string>
+    <string name="login_tv_url_copied">URL copied</string>
+    <string name="login_tv_url_copy_failed">Could not copy sign-in URL</string>
 </resources>
